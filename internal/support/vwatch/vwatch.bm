@@ -18,6 +18,8 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
     DIM vw_start!, vw_temp$, vw_cmd$, vw_value$, vw_k&, vw_buf$, vw_scope$, vw_varType$
     DIM vw_getBytes&, vw_getBytesPosition&, vw_valueBytes$, vw_dummy%&, vw_dummy##
     DIM vw_arrayIndexes$, vw_wpExpression$, vw_wpTemp$, vw_v1$, vw_v2$, vw_op$
+    DIM AS LONG vw_request, vw_position, vw_texts
+    DIM vw_reason$
     DIM vw_wpHit$, vw_oldState$, vw_newState$, vw_old##, vw_new##
 
     DECLARE LIBRARY
@@ -168,7 +170,10 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
     'commands are read even if the line hasn't changed, otherwise a loop that
     'fits in a single line could never be paused
     GOSUB GetCommand
+    IF LEN(vw_cmd$) THEN GOSUB CheckRequest
     SELECT CASE vw_cmd$
+        CASE ""
+            'nothing to do
         CASE "break"
             vw_pauseMode = _TRUE
             vw_stepOver = _FALSE
@@ -196,6 +201,9 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
             REDIM vwatch_skiplines(UBOUND(vwatch_skiplines)) AS _BYTE
         CASE "set global watchpoint", "set local watchpoint", "clear global watchpoint", "clear local watchpoint"
             GOSUB StoreWatchpoint
+        CASE ELSE
+            vw_reason$ = "the program isn't paused"
+            GOSUB RequestFailed
     END SELECT
 
     vw_sameLine = (vwatch_linenumber = vw_lastLine AND NOT vw_setNextLine)
@@ -327,10 +335,6 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                 vw_getBytes& = 4: GOSUB GetBytes: vw_element = CVL(vw_valueBytes$)
                 vw_getBytes& = 4: GOSUB GetBytes: vw_elementOffset = CVL(vw_valueBytes$)
                 vw_getBytes& = 4: GOSUB GetBytes: vw_varSize = CVL(vw_valueBytes$)
-                IF vw_varSize = 0 THEN
-                    IF vw_checkingWatchpoints THEN RETURN
-                    GOTO cmdProcessingDone
-                END IF
                 vw_getBytes& = 4: GOSUB GetBytes: vw_storage = CVL(vw_valueBytes$)
                 vw_getBytes& = 2: GOSUB GetBytes: vw_i = CVI(vw_valueBytes$)
                 IF vw_i THEN
@@ -346,6 +350,7 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                         vw_address = _OFFSET(localVariables) + LEN(vw_address) * vw_localIndex
                     ELSE
                         IF vw_checkingWatchpoints THEN vw_varType$ = "": RETURN
+                        vw_reason$ = "the variable isn't in the current procedure"
                         GOTO cmdProcessingDone
                     END IF
                 END IF
@@ -358,6 +363,7 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                         'prevent fetching array data before DIM line
                         IF vwatch_linenumber <= vw_originalVarLineNumber THEN
                             IF vw_checkingWatchpoints THEN vw_varType$ = "": RETURN
+                            vw_reason$ = "the array isn't dimensioned yet"
                             GOTO cmdProcessingDone
                         END IF
                     END IF
@@ -365,6 +371,7 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                     'bit 0 of the descriptor's third value tells if the array is initialized
                     IF (_MEMGET(vw_m, vw_address + 2 * LEN(vw_address), LONG) AND 1) = 0 THEN
                         IF vw_checkingWatchpoints THEN vw_varType$ = "": RETURN
+                        vw_reason$ = "the array isn't dimensioned"
                         GOTO cmdProcessingDone
                     END IF
 
@@ -377,6 +384,7 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                         vw_arrayIndex = CVL(MID$(vw_arrayIndexes$, vw_arrayDimension * 4 - 3, 4))
                         IF vw_arrayIndex < vw_lBound OR vw_arrayIndex > vw_uBound THEN
                             IF vw_checkingWatchpoints THEN vw_varType$ = "": RETURN
+                            vw_reason$ = "subscript out of range"
                             GOTO cmdProcessingDone
                         END IF
 
@@ -502,7 +510,8 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                 ELSEIF vw_scope$ = LEFT$(vwatch_stack(vwatch_sublevel), INSTR(vwatch_stack(vwatch_sublevel), ",") - 1) THEN
                     vw_address = _OFFSET(localVariables) + LEN(vw_address) * vw_localIndex
                 ELSE
-                    vw_arrayTotalDimensions = 0
+                    vw_reason$ = "the variable isn't in the current procedure"
+                    GOTO cmdProcessingDone
                 END IF
 
                 IF vw_arrayTotalDimensions > 0 THEN
@@ -533,7 +542,6 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                 vw_getBytes& = 4: GOSUB GetBytes: vw_element = CVL(vw_valueBytes$)
                 vw_getBytes& = 4: GOSUB GetBytes: vw_elementOffset = CVL(vw_valueBytes$)
                 vw_getBytes& = 4: GOSUB GetBytes: vw_varSize = CVL(vw_valueBytes$)
-                IF vw_varSize = 0 THEN GOTO cmdProcessingDone
                 vw_getBytes& = 4: GOSUB GetBytes: vw_storage = CVL(vw_valueBytes$)
                 vw_getBytes& = 2: GOSUB GetBytes: vw_i = CVI(vw_valueBytes$)
                 IF vw_i THEN
@@ -546,8 +554,12 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
 
                 IF vw_cmd$ = "set global address" THEN
                     vw_address = _OFFSET(globalVariables) + LEN(vw_address) * vw_localIndex
-                ELSE
+                ELSEIF vw_scope$ = LEFT$(vwatch_stack(vwatch_sublevel), INSTR(vwatch_stack(vwatch_sublevel), ",") - 1) THEN
                     vw_address = _OFFSET(localVariables) + LEN(vw_address) * vw_localIndex
+                ELSE
+                    'localVariables belongs to another procedure
+                    vw_reason$ = "the variable isn't in the current procedure"
+                    GOTO cmdProcessingDone
                 END IF
                 vw_address = _MEMGET(vw_m, vw_address, _OFFSET) 'first resolve pass
                 vw_address = _MEMGET(vw_m, vw_address, _OFFSET) 'second resolve pass
@@ -556,6 +568,7 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                 IF vw_isArray THEN
                     'bit 0 of the descriptor's third value tells if the array is initialized
                     IF (_MEMGET(vw_m, vw_address + 2 * LEN(vw_address), LONG) AND 1) = 0 THEN
+                        vw_reason$ = "the array isn't dimensioned"
                         GOTO cmdProcessingDone
                     END IF
 
@@ -569,6 +582,7 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                         vw_arrayIndex = CVL(MID$(vw_arrayIndexes$, vw_arrayDimension * 4 - 3, 4))
 
                         IF vw_arrayIndex < vw_lBound OR vw_arrayIndex > vw_uBound THEN
+                            vw_reason$ = "subscript out of range"
                             GOTO cmdProcessingDone
                         END IF
 
@@ -671,6 +685,7 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                 vw_m = _MEM(vw_address, vw_varSize)
                 _MEMPUT vw_m, vw_m.OFFSET, vw_value$
             CASE "clear last watchpoint"
+                IF vw_lastWatchpoint$ = "" THEN vw_reason$ = "no watchpoint was hit": GOTO cmdProcessingDone
                 IF LEFT$(vw_lastWatchpoint$, 1) = "g" THEN
                     vw_cmd$ = "clear global watchpoint"
                 ELSE
@@ -686,7 +701,7 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                 GOSUB SendCommand
             CASE "set next line"
                 'there is no jumping away from an error, it has to be dealt with first
-                IF vw_inError THEN GOTO cmdProcessingDone
+                IF vw_inError THEN vw_reason$ = "the program is paused by an error": GOTO cmdProcessingDone
                 vw_pauseMode = _TRUE
                 vw_stepOver = _FALSE
                 vw_setNextLine = _TRUE
@@ -697,9 +712,14 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                 vwatch_breakpoints(CVL(vw_value$)) = 0
             CASE "clear skip line"
                 vwatch_skiplines(CVL(vw_value$)) = 0
+            CASE "", "break"
+                'nothing to do, as it's already paused
+            CASE ELSE
+                vw_reason$ = "unknown command"
         END SELECT
 
         cmdProcessingDone:
+        IF LEN(vw_reason$) THEN GOSUB RequestFailed
         IF INSTR("@set global address@set local address@set global watchpoint@set local watchpoint@", "@" + vw_cmd$ + "@") THEN
             'what is changed from here isn't a change made by the program
             vw_checkingWatchpoints = 1
@@ -707,7 +727,9 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
             vw_checkingWatchpoints = 0
         END IF
         GOSUB GetCommand
-        IF vw_cmd$ = "" THEN
+        IF LEN(vw_cmd$) THEN
+            GOSUB CheckRequest
+        ELSE
             'without an IDE there is nobody left to resume the program
             IF _CONNECTED(vw_ideHost) = 0 THEN vw_cmd$ = "free"
             _LIMIT 100 'only while idle, as there may be many variables to read
@@ -751,6 +773,59 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
         vw_cmd$ = "": vw_value$ = ""
     END IF
     vw_getBytesPosition& = 1
+    RETURN
+
+    CheckRequest:
+    'finds the number the reply to this command has to carry, and refuses the
+    'command if what comes with it can't be used
+    vw_request = 0
+    vw_reason$ = ""
+    SELECT CASE vw_cmd$
+        CASE "set breakpoint", "clear breakpoint", "set skip line", "clear skip line", "run to line", "set next line"
+            IF LEN(vw_value$) <> 4 THEN
+                vw_reason$ = "incomplete request"
+            ELSEIF CVL(vw_value$) < 1 OR CVL(vw_value$) > UBOUND(vwatch_breakpoints) THEN
+                vw_reason$ = "there is no such line"
+            END IF
+        CASE "get global bounds", "get local bounds"
+            IF LEN(vw_value$) >= 4 THEN vw_request = CVL(LEFT$(vw_value$, 4))
+            IF LEN(vw_value$) < 12 THEN vw_reason$ = "incomplete request"
+        CASE "get global var", "get local var"
+            vw_position = 34: vw_texts = 2 'scope and type
+            GOSUB CheckPlace
+        CASE "set global address", "set local address", "set global watchpoint", "set local watchpoint", "clear global watchpoint", "clear local watchpoint"
+            vw_position = 38: vw_texts = 3 'scope, type and either the value or the expression
+            GOSUB CheckPlace
+    END SELECT
+    IF LEN(vw_reason$) THEN GOSUB RequestFailed
+    RETURN
+
+    CheckPlace:
+    'vw_position is where the request's number is, not counting the array indexes.
+    'The size of the value is right before it, and the texts come after it.
+    vw_reason$ = "incomplete request"
+    IF LEN(vw_value$) < vw_position + 3 THEN RETURN
+    vw_i = CVL(MID$(vw_value$, 14, 4)) 'size of the array indexes
+    IF vw_i < 0 OR vw_i > LEN(vw_value$) - vw_position - 3 THEN RETURN
+    vw_position = vw_position + vw_i
+    vw_request = CVL(MID$(vw_value$, vw_position, 4))
+    vw_varSize = CVL(MID$(vw_value$, vw_position - 4, 4))
+    vw_position = vw_position + 4
+    FOR vw_i = 1 TO vw_texts
+        IF LEN(vw_value$) < vw_position + 1 THEN RETURN
+        vw_j = CVI(MID$(vw_value$, vw_position, 2))
+        vw_position = vw_position + 2 + vw_j
+        IF vw_j < 0 OR LEN(vw_value$) < vw_position - 1 THEN RETURN
+    NEXT
+    IF vw_varSize <= 0 THEN vw_reason$ = "the value has no size" ELSE vw_reason$ = ""
+    RETURN
+
+    RequestFailed:
+    'the IDE ignores this; other debuggers can stop waiting for a reply. The number
+    'is 0 for commands that don't have one.
+    vw_cmd$ = "request failed:" + MKL$(vw_request) + vw_cmd$ + CHR$(0) + vw_reason$
+    vw_reason$ = ""
+    GOSUB SendCommand
     RETURN
 
     SendCallStack:
@@ -797,7 +872,6 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
     vw_getBytes& = 4: GOSUB GetBytes: vw_element = CVL(vw_valueBytes$)
     vw_getBytes& = 4: GOSUB GetBytes: vw_elementOffset = CVL(vw_valueBytes$)
     vw_getBytes& = 4: GOSUB GetBytes: vw_varSize = CVL(vw_valueBytes$)
-    IF vw_varSize = 0 THEN RETURN
     vw_getBytes& = 4: GOSUB GetBytes: vw_storage = CVL(vw_valueBytes$)
     vw_getBytes& = 2: GOSUB GetBytes: vw_i = CVI(vw_valueBytes$)
     IF vw_i THEN

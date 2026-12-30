@@ -112,9 +112,7 @@ PRINT NextStop$(5, "unhandled"); ", "; errorText
 PRINT "Read a variable after the error: "; ReadHost$
 PRINT "Bounds of an array: "; ArrayBounds$(12, 2)
 PRINT "Bounds of an erased array: "; ArrayBounds$(13, 1)
-PRINT "Set next line is ignored after an error: ";
-Send "set next line:" + MKL$(LineOf&("afterunhandled"))
-PRINT NextStop$(.5, "")
+PRINT "Set next line after an error: "; Failure$("set next line:" + MKL$(LineOf&("afterunhandled")))
 PRINT "Go on after the error: ";
 Send "run"
 PRINT NextStop$(5, "")
@@ -187,6 +185,31 @@ PRINT NextStop$(5, ""); ", then "; NextChange$("changed"); ", then "; NextChange
 Send "clear last watchpoint"
 Send "run"
 PRINT "Without the watchpoint: "; NextStop$(5, "")
+CLOSE #client
+
+PRINT "Requests that can't be done:"
+Launch "watch", "", "watchstart", "run"
+text = NextStop$(5, "watchstart")
+PRINT "  Unknown command: "; Failure$("make coffee")
+PRINT "  Element: "; Failure$("get global var:" + Place$(12, MKL$(6) + MKL$(0), 4, "", 0))
+PRINT "  Change an element: "; Failure$("set global address:" + Place$(12, MKL$(2) + MKL$(2), 4, "", -1) + MKI$(4) + MKL$(1))
+PRINT "  Erased array: "; Failure$("get global var:" + Place$(13, MKL$(0), 4, "", 0))
+PRINT "  Another procedure: "; Failure$("get local var:" + Place$(0, "", 4, "SUB_OTHER", 0))
+PRINT "  Change it there: "; Failure$("set local address:" + Place$(0, "", 4, "SUB_OTHER", -1) + MKI$(4) + MKL$(1))
+PRINT "  Its bounds: "; Failure$("get local bounds:" + MKL$(55) + MKL$(0) + MKL$(1) + "SUB_OTHER")
+PRINT "  No size: "; Failure$("get global var:" + Place$(0, "", 0, "", 0))
+PRINT "  Cut short: "; Failure$("get global var:" + LEFT$(Place$(0, "", 4, "", 0), 40))
+PRINT "  Without anything: "; Failure$("get global var")
+PRINT "  Line: "; Failure$("set breakpoint:" + MKL$(1000000))
+PRINT "  Watchpoint: "; Failure$("clear last watchpoint")
+PRINT "  A good one after them: "; ReadHost$
+Send "run"
+CLOSE #client
+
+PRINT "Ask a running program: ";
+Launch "detach", doneFile, "", "run"
+PRINT Failure$("get global var:" + Place$(0, "", 4, "", 0))
+Send "free"
 CLOSE #client
 
 PRINT "Name each statement:"
@@ -277,6 +300,34 @@ FUNCTION NextChange$ (expected$)
     Send "run"
     where = NextStop$(5, expected$)
     NextChange$ = changes + where
+END FUNCTION
+
+' Where a LONG is, for the request number 55. The indexes are the ones of an array's
+' element. Changing a variable takes one more number than reading it.
+FUNCTION Place$ (slot AS LONG, indexes AS STRING, size AS LONG, scope AS STRING, changing AS LONG)
+    DIM extra AS STRING
+    IF changing THEN extra = MKL$(0)
+    Place$ = MKL$(1) + CHR$(-(LEN(indexes) > 0)) + MKL$(0) + MKL$(slot) + MKL$(LEN(indexes)) + indexes + MKL$(0) + extra + _
+        MKL$(0) + MKL$(0) + MKL$(size) + MKL$(55) + MKI$(LEN(scope)) + scope + MKI$(4) + "LONG"
+END FUNCTION
+
+' Sends a request and says why it's refused, with its number and command
+FUNCTION Failure$ (request$)
+    DIM message AS STRING, started AS DOUBLE, i AS LONG
+    Send request$
+    started = TIMER(.001)
+    DO
+        IF Receive%%(message) THEN
+            IF LEFT$(message, 15) = "request failed:" THEN
+                i = INSTR(20, message, CHR$(0))
+                Failure$ = _TOSTR$(CVL(MID$(message, 16, 4))) + ", " + MID$(message, 20, i - 20) + ", " + MID$(message, i + 1)
+                EXIT FUNCTION
+            END IF
+        ELSE
+            _LIMIT 200
+        END IF
+    LOOP UNTIL ABS(TIMER(.001) - started) > 5
+    Failure$ = "nothing received"
 END FUNCTION
 
 FUNCTION ArrayBounds$ (slot AS LONG, dimensions AS LONG)
