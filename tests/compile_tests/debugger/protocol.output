@@ -4,6 +4,8 @@ Error caught by ON ERROR: breakpoint at afterhandled
 Then: quit:Program ended.
 Error that is not caught: error at unhandled, Illegal function call
 Read a variable after the error: 1234
+Bounds of an array: 2 TO 5, -1 TO 1
+Bounds of an erased array: none
 Set next line is ignored after an error: nothing received
 Go on after the error: disconnected
 The IDE is gone while the program is paused: ran to the end

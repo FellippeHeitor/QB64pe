@@ -130,7 +130,7 @@ CONST METACOMMAND_STRING_ENCLOSING_PAIR = "''"
 
 DIM SHARED AS _BYTE NoIDEMode, ConsoleMode, FormatMode, NoCCompileMode, QuietMode
 DIM SHARED AS _BYTE MonochromeLoggingMode, ShowWarnings, ForceOptExpl
-DIM SHARED CMDLineSrcFile$, CMDLineOutFile$
+DIM SHARED CMDLineSrcFile$, CMDLineOutFile$, CMDLineSymbolFile$
 
 TYPE usedVarList
     AS LONG id, linenumber, includeLevel, includedLine, scope, localIndex
@@ -364,6 +364,9 @@ IF LEN(CMDLineSrcFile$) > 0 _ANDALSO _FILEEXISTS(_STARTDIR$ + CMDLineSrcFile$) T
 END IF
 IF LEN(CMDLineOutFile$) > 0 _ANDALSO _DIREXISTS(_STARTDIR$ + getfilepath$(CMDLineOutFile$)) THEN
     CMDLineOutFile$ = _STARTDIR$ + CMDLineOutFile$
+END IF
+IF LEN(CMDLineSymbolFile$) > 0 _ANDALSO _DIREXISTS(_STARTDIR$ + getfilepath$(CMDLineSymbolFile$)) THEN
+    CMDLineSymbolFile$ = _STARTDIR$ + CMDLineSymbolFile$
 END IF
 
 IF ConsoleMode THEN
@@ -13849,6 +13852,20 @@ END IF
 IF idemode THEN GOTO ideret5
 ide6:
 
+IF idemode = 0 AND LEN(CMDLineSymbolFile$) > 0 THEN
+    IF _DIREXISTS(getfilepath$(CMDLineSymbolFile$)) = 0 AND LEN(getfilepath$(CMDLineSymbolFile$)) > 0 THEN
+        PRINT
+        PRINT "Can't create debug symbol file - path not found: " + getfilepath$(CMDLineSymbolFile$)
+        IF ConsoleMode THEN SYSTEM 1
+        END 1
+    END IF
+    IF GetRCStateVar(vWatchOn) THEN
+        WriteDebugSymbols CMDLineSymbolFile$
+    ELSEIF _FILEEXISTS(CMDLineSymbolFile$) THEN
+        KILL CMDLineSymbolFile$ 'it wouldn't match this program
+    END IF
+END IF
+
 IF idemode = 0 AND NOT NoCCompileMode THEN
     IF NOT QuietMode THEN
         PRINT
@@ -14696,6 +14713,8 @@ FUNCTION ParseCMDLineArgs$ ()
                 PRINT "  -e                   Enforce variable declaration even if no OPTION _EXPLICIT"
                 PRINT "                       was used in the <source file>"
                 PRINT "                         - per compilation, doesn't change the <source file>"
+                PRINT "  -d <symbol file>     Write the variables, TYPEs and lines of a $DEBUG program"
+                PRINT "                       to <symbol file> (JSON), for use by external debuggers"
                 PRINT "  -s[:setting=value]   View and/or edit & save compiler settings permanently"
                 PRINT
                 PRINT "Temporary Compiler Options:"
@@ -14723,6 +14742,10 @@ FUNCTION ParseCMDLineArgs$ ()
 
             CASE "-o" 'Specify an output file
                 IF LEN(COMMAND$(i + 1)) > 0 THEN CMDLineOutFile$ = COMMAND$(i + 1): i = i + 1
+                CMDLineSwitch = _TRUE
+
+            CASE "-d" 'Specify a debug symbol file
+                IF LEN(COMMAND$(i + 1)) > 0 THEN CMDLineSymbolFile$ = COMMAND$(i + 1): i = i + 1
                 CMDLineSwitch = _TRUE
 
             CASE "-l" 'goto line (ide mode only); -l:<line number>
@@ -30520,6 +30543,7 @@ END FUNCTION
 '$INCLUDE:'utilities\build.bas'
 '$INCLUDE:'utilities\elements.bas'
 '$INCLUDE:'utilities\statement_position.bas'
+'$INCLUDE:'utilities\debug_symbols.bas'
 '$INCLUDE:'subs_functions\extensions\opengl\opengl_methods.bas'
 '$INCLUDE:'utilities\ini-manager\ini.bm'
 '$INCLUDE:'utilities\s-buffer\simplebuffer.bm'

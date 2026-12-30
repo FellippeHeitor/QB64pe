@@ -474,6 +474,38 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
 
                 vw_cmd$ = "address read:" + MKL$(vw_tempIndex) + MKL$(vw_arrayIndex) + MKL$(vw_element) + MKL$(vw_storage) + vw_buf$
                 GOSUB SendCommand
+            CASE "get global bounds", "get local bounds"
+                'reply with the lower and upper bounds of each dimension, or with
+                'none if the array doesn't exist at this point
+                vw_getBytes& = 4: GOSUB GetBytes: vw_storage = CVL(vw_valueBytes$)
+                vw_getBytes& = 4: GOSUB GetBytes: vw_localIndex = CVL(vw_valueBytes$)
+                vw_getBytes& = 4: GOSUB GetBytes: vw_arrayTotalDimensions = CVL(vw_valueBytes$)
+                vw_scope$ = MID$(vw_value$, vw_getBytesPosition&)
+                vw_buf$ = ""
+
+                IF vw_cmd$ = "get global bounds" THEN
+                    vw_address = _OFFSET(globalVariables) + LEN(vw_address) * vw_localIndex
+                ELSEIF vw_scope$ = LEFT$(vwatch_stack(vwatch_sublevel), INSTR(vwatch_stack(vwatch_sublevel), ",") - 1) THEN
+                    vw_address = _OFFSET(localVariables) + LEN(vw_address) * vw_localIndex
+                ELSE
+                    vw_arrayTotalDimensions = 0
+                END IF
+
+                IF vw_arrayTotalDimensions > 0 THEN
+                    vw_address = _MEMGET(vw_m, vw_address, _OFFSET) 'first resolve pass
+                    vw_address = _MEMGET(vw_m, vw_address, _OFFSET) 'second resolve pass
+                    'bit 0 of the descriptor's third value tells if the array is initialized
+                    IF _MEMGET(vw_m, vw_address + 2 * LEN(vw_address), LONG) AND 1 THEN
+                        FOR vw_i = 1 TO vw_arrayTotalDimensions
+                            vw_lBound = check_lbound%&(vw_address, vw_i, vw_arrayTotalDimensions)
+                            vw_uBound = check_ubound%&(vw_address, vw_i, vw_arrayTotalDimensions)
+                            vw_buf$ = vw_buf$ + _MK$(_INTEGER64, vw_lBound) + _MK$(_INTEGER64, vw_uBound)
+                        NEXT
+                    END IF
+                END IF
+
+                vw_cmd$ = "array bounds:" + MKL$(vw_storage) + vw_buf$
+                GOSUB SendCommand
             CASE "set global address", "set local address"
                 vw_getBytes& = 4: GOSUB GetBytes: vw_tempIndex = CVL(vw_valueBytes$)
                 vw_getBytes& = 1: GOSUB GetBytes: vw_isArray = _CV(_BYTE, vw_valueBytes$)
@@ -709,8 +741,8 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
         IF vw_cmd$ = "" THEN
             'without an IDE there is nobody left to resume the program
             IF _CONNECTED(vw_ideHost) = 0 THEN vw_cmd$ = "free"
+            _LIMIT 100 'only while idle, as there may be many variables to read
         END IF
-        _LIMIT 100
     LOOP
 
     _KEYCLEAR

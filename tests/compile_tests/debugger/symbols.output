@@ -1,0 +1,24 @@
+{
+"version": 1,
+"lines": [18,19,20,21,23,24,25,26,27,28,29,30,31,32,33,34,35,36,39,40,41,42],
+"types": [
+{"name":"Point","size":6,"members":[
+  {"name":"x","type":"INTEGER","offset":0},
+  {"name":"y","type":"LONG","offset":2}]},
+{"name":"Shape","size":91,"members":[
+  {"name":"label","type":"STRING * 5","offset":0},
+  {"name":"centre","type":"Point","offset":5,"udt":1},
+  {"name":"corner","type":"Point","offset":11,"udt":1,"bounds":[[1,2],[0,4]],"elementSize":6},
+  {"name":"weight","type":"DOUBLE","offset":59,"bounds":[[0,4]],"elementSize":8}]}],
+"variables": [
+{"name":"total&","type":"LONG","scope":"","slot":0,"line":18,"shared":true},
+{"name":"words$()","type":"STRING","scope":"","slot":1,"line":18,"shared":true,"dimensions":1},
+{"name":"shape","type":"Shape","scope":"","slot":2,"line":19,"udt":2},
+{"name":"shapes()","type":"Shape","scope":"","slot":3,"line":19,"udt":2,"dimensions":1},
+{"name":"a.name~`3","type":"_UNSIGNED _BIT * 3","scope":"","slot":4,"line":20},
+{"name":"text$","type":"STRING","scope":"","slot":5,"line":25},
+{"name":"inMem!","type":"SINGLE","scope":"","slot":6,"line":29},
+{"name":"s","type":"Shape","scope":"SUB_MEASURE","slot":0,"line":38,"udt":2},
+{"name":"factor!","type":"SINGLE","scope":"SUB_MEASURE","slot":1,"line":38},
+{"name":"count&","type":"LONG","scope":"SUB_MEASURE","slot":2,"line":39},
+}

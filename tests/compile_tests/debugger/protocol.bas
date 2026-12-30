@@ -9,6 +9,8 @@ $DEBUG
 DIM SHARED AS LONG host, client, port, n, lastStop, statement
 DIM SHARED AS STRING buffer, text, value, errorText
 DIM start AS DOUBLE, doneFile AS STRING
+DIM SHARED ranges(2 TO 5, -1 TO 1) AS LONG 'number 12 in the list of global variables, see ArrayBounds$
+REDIM SHARED later(1) AS LONG: ERASE later
 
 IF COMMAND$(1) = "debuggee" THEN
     CHDIR _STARTDIR$
@@ -100,6 +102,8 @@ PRINT "Error that is not caught: ";
 Launch "unhandled", "", "", "run"
 PRINT NextStop$(5, "unhandled"); ", "; errorText
 PRINT "Read a variable after the error: "; ReadHost$
+PRINT "Bounds of an array: "; ArrayBounds$(12, 2)
+PRINT "Bounds of an erased array: "; ArrayBounds$(13, 1)
 PRINT "Set next line is ignored after an error: ";
 Send "set next line:" + MKL$(LineOf&("afterunhandled"))
 PRINT NextStop$(.5, "")
@@ -239,6 +243,28 @@ FUNCTION ReadHost$
         END IF
     LOOP UNTIL ABS(TIMER(.001) - started) > 5
     ReadHost$ = "nothing received"
+END FUNCTION
+
+FUNCTION ArrayBounds$ (slot AS LONG, dimensions AS LONG)
+    DIM message AS STRING, started AS DOUBLE, i AS LONG, result AS STRING
+    Send "get global bounds:" + MKL$(77) + MKL$(slot) + MKL$(dimensions)
+    started = TIMER(.001)
+    DO
+        IF Receive%%(message) THEN
+            IF LEFT$(message, 17) = "array bounds:" + MKL$(77) THEN
+                FOR i = 18 TO LEN(message) STEP 16
+                    IF LEN(result) THEN result = result + ", "
+                    result = result + _TOSTR$(_CV(_INTEGER64, MID$(message, i, 8))) + " TO " + _TOSTR$(_CV(_INTEGER64, MID$(message, i + 8, 8)))
+                NEXT
+                IF LEN(result) = 0 THEN result = "none"
+                ArrayBounds$ = result
+                EXIT FUNCTION
+            END IF
+        ELSE
+            _LIMIT 200
+        END IF
+    LOOP UNTIL ABS(TIMER(.001) - started) > 5
+    ArrayBounds$ = "nothing received"
 END FUNCTION
 
 SUB Send (message$)
