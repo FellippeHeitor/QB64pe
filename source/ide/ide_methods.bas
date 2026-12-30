@@ -5466,6 +5466,7 @@ FUNCTION ide2 (ignore)
                 IF INSTR(Version$, "-") = 0 THEN m$ = m$ + "\nOfficial Release Build"
                 IF IsCiVersion THEN m$ = m$ + "\nGitHub CI Build"
                 IF RIGHT$(Version$, 8) = "-UNKNOWN" THEN m$ = m$ + "\nLocal User Build"
+                m$ = m$ + "\nExperimental branch"
                 m$ = m$ + "\n__________________________________"
                 m$ = m$ + "\nBuild time: " + _COMPILEDATE$ + " - " + _COMPILETIME$
                 result = idemessagebox("About", m$, "")

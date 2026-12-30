@@ -131,7 +131,20 @@ echo Cleaning...
 
 rem Now build QB64-PE
 echo Building QB64-PE using %MAKE_JOBS% parallel job(s)...
-"%MAKE_CMD%" -j%MAKE_JOBS% OS=win %MAKE_ARGS% BUILD_QB64=y || goto report_error
+rem internal\source is the official IDE, not this branch's. It's only used to
+rem compile this branch's own source code.
+if exist qb64pe_bootstrap.exe del qb64pe_bootstrap.exe
+"%MAKE_CMD%" -j%MAKE_JOBS% OS=win %MAKE_ARGS% BUILD_QB64=y EXE=qb64pe_bootstrap.exe || goto report_error
+
+echo.
+echo Building the experimental IDE, this takes a minute...
+if exist qb64pe.exe del qb64pe.exe
+set "COMPILER_ARGS="
+if defined USE_SYSTEM_MINGW set "COMPILER_ARGS=-f:UseSystemMinGW=true"
+qb64pe_bootstrap.exe %COMPILER_ARGS% -x -w source\qb64pe.bas
+if errorlevel 1 goto report_error
+if not exist qb64pe.exe goto report_error
+del qb64pe_bootstrap.exe
 
 echo.
 echo Build complete.

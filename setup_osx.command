@@ -28,7 +28,15 @@ fi
 
 echo "Building 'QB64-PE'"
 make OS=osx clean
-make OS=osx BUILD_QB64=y -j3
+# ./internal/source is the official IDE, not this branch's. It's only used to
+# compile this branch's own source code.
+rm -f ./qb64pe ./qb64pe_bootstrap
+if make OS=osx BUILD_QB64=y EXE=./qb64pe_bootstrap -j3; then
+  echo ""
+  echo "Building the experimental IDE, this takes a minute..."
+  ./qb64pe_bootstrap -x -w source/qb64pe.bas
+fi
+rm -f ./qb64pe_bootstrap ./qb64pe_start.command
 
 echo ""
 if [ -f ./qb64pe ]; then

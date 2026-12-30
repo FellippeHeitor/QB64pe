@@ -1,5 +1,15 @@
 # QB64 Phoenix Edition
 
+> **This is an experimental branch.** It combines work that isn't in the official version yet:
+>
+> - **Debugger:** steps by statement, goes into `$INCLUDE` files, many fixes
+> - **`$INCLUDE` files:** Ctrl+E (Cmd+E) or double-click opens them in the same window
+> - **SUBs dialog (F2):** can list included files and their procedures
+> - **Auto single-spacing off:** lines aren't corrupted anymore
+> - **macOS:** application bundles for the IDE and for compiled programs
+>
+> To try it, get this branch's source code and run the setup script of your system: `setup_win.cmd`, `./setup_osx.command` or `./setup_lnx.sh`. Don't use the download below, which is the official version. Setup builds a compiler first and then uses it to build this IDE, so it takes a little longer. _Help > About_ shows "Experimental branch". Keep it in its own folder, next to your usual QB64-PE.
+
 ![QB64-PE](source/peLogo.png)
 
 QB64 is a modern extended BASIC+OpenGL language that retains QB4.5/QBasic compatibility and compiles native binaries for Windows (7 and up), Linux and macOS (Catalina and up).
