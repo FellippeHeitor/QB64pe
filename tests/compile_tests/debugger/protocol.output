@@ -14,6 +14,8 @@ Command split across two packets: line number at target
 Step through the statements of a line: line number, line number, line number, line number, line number after 5 steps
 Step over goes by whole lines: line number at after
 Step past a skipped line: line number at after
+Pause when a value changes: watchpoint, then 1 to 5 watchpoint at changed, then 5 to 6 watchpoint at changedagain
+Without the watchpoint: quit:Program ended.
 Name each statement:
   text = "a:b"
   IF n = 0 THEN

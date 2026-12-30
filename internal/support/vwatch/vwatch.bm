@@ -2,10 +2,11 @@ $INCLUDEONCE
 $CHECKING:OFF
 SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
     STATIC AS LONG vw_ideHost, vw_breakpointCount, vw_skipCount, vw_timeout, vw_startLevel, vw_lastLine
-    STATIC AS LONG vw_runToLine, vw_originalVarLineNumber
+    STATIC AS LONG vw_runToLine, vw_originalVarLineNumber, vw_callCount
     STATIC AS _BYTE vw_pauseMode, vw_stepOver, vw_setNextLine, vw_hwndSent, vw_stepStatement
     STATIC AS _OFFSET vw_ideHwnd
-    STATIC vw_buffer$, vw_globalWatchpoints$, vw_localWatchpoints$, vw_lastWatchpoint$
+    STATIC vw_buffer$, vw_globalWatchpoints$, vw_localWatchpoints$, vw_lastWatchpoint$, vw_calls$
+    STATIC vw_floats(1) AS _FLOAT
     DIM AS LONG vw_i, vw_j, vw_tempIndex, vw_localIndex, vw_varSize, vw_cmdSize
     DIM AS LONG vw_arrayElementSize, vw_element, vw_elementOffset, vw_storage, vw_blockSize
     DIM AS LONG vw_arrayDimension, vw_arrayTotalDimensions, vw_arrayIndex, vw_realArrayIndex
@@ -17,6 +18,7 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
     DIM vw_start!, vw_temp$, vw_cmd$, vw_value$, vw_k&, vw_buf$, vw_scope$, vw_varType$
     DIM vw_getBytes&, vw_getBytesPosition&, vw_valueBytes$, vw_dummy%&, vw_dummy##
     DIM vw_arrayIndexes$, vw_wpExpression$, vw_wpTemp$, vw_v1$, vw_v2$, vw_op$
+    DIM vw_wpHit$, vw_oldState$, vw_newState$, vw_old##, vw_new##
 
     DECLARE LIBRARY
         SUB vwatch_stoptimers ALIAS stop_timers
@@ -141,6 +143,10 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
             REDIM _PRESERVE vwatch_stack(UBOUND(vwatch_stack) + 1000) AS STRING
         END IF
         vwatch_stack(vwatch_sublevel) = vwatch_internalsubname$ + "," + vwatch_subname$ + ", line" + STR$(vw_lastLine)
+        'tells the variables of one call from those of the next
+        vw_callCount = vw_callCount + 1
+        IF LEN(vw_calls$) < vwatch_sublevel * 4 THEN vw_calls$ = vw_calls$ + SPACE$(vwatch_sublevel * 4)
+        MID$(vw_calls$, vwatch_sublevel * 4 - 3, 4) = MKL$(vw_callCount)
         EXIT SUB
     ELSEIF vwatch_linenumber = -3 THEN
         'handle STOP - instead of quitting, pause execution
@@ -188,6 +194,8 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
             REDIM vwatch_breakpoints(UBOUND(vwatch_breakpoints)) AS _BYTE
         CASE "clear all skips"
             REDIM vwatch_skiplines(UBOUND(vwatch_skiplines)) AS _BYTE
+        CASE "set global watchpoint", "set local watchpoint", "clear global watchpoint", "clear local watchpoint"
+            GOSUB StoreWatchpoint
     END SELECT
 
     vw_sameLine = (vwatch_linenumber = vw_lastLine AND NOT vw_setNextLine)
@@ -206,7 +214,7 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
             vw_pauseMode = _TRUE
             vw_stepOver = _FALSE
             vw_runToLine = 0
-            vw_cmd$ = "watchpoint:" + MKL$(vw_tempIndex) + MKL$(LEN(vw_arrayIndexes$)) + vw_arrayIndexes$ + MKL$(vw_elementOffset) + MKI$(LEN(vw_wpExpression$)) + vw_wpExpression$
+            vw_cmd$ = "watchpoint:" + vw_wpHit$
             GOTO breakReached
         END IF
     END IF
@@ -354,6 +362,12 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                         END IF
                     END IF
 
+                    'bit 0 of the descriptor's third value tells if the array is initialized
+                    IF (_MEMGET(vw_m, vw_address + 2 * LEN(vw_address), LONG) AND 1) = 0 THEN
+                        IF vw_checkingWatchpoints THEN vw_varType$ = "": RETURN
+                        GOTO cmdProcessingDone
+                    END IF
+
                     vw_realArrayIndex = 0
                     vw_blockSize = 1
 
@@ -390,7 +404,7 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                     ELSEIF vw_varType$ = "STRING" THEN
                         vw_varSize = LEN(vw_dummy%&)
                     ELSEIF INSTR(vw_varType$, "_FLOAT") > 0 THEN
-                        vw_varSize = 16 'long double...
+                        vw_varSize = _OFFSET(vw_floats(1)) - _OFFSET(vw_floats(0)) 'long double, which depends on the system
                     END IF
 
                     IF INSTR(vw_varType$, "_BIT") THEN
@@ -467,7 +481,7 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                     vw_m2 = _MEM(_OFFSET(vw_buf$), vw_varSize)
                     _MEMCOPY vw_m, vw_m.OFFSET, vw_m.SIZE TO vw_m2, vw_m2.OFFSET
                 ELSEIF INSTR(vw_varType$, "_FLOAT") > 0 THEN
-                    vw_buf$ = vw_buf$ + STRING$(16, 0) 'pad with zeroes...
+                    vw_buf$ = LEFT$(vw_buf$ + STRING$(32, 0), 32) 'the size _CV needs
                 END IF
 
                 IF vw_checkingWatchpoints THEN RETURN
@@ -540,6 +554,10 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
 
                 '--------
                 IF vw_isArray THEN
+                    'bit 0 of the descriptor's third value tells if the array is initialized
+                    IF (_MEMGET(vw_m, vw_address + 2 * LEN(vw_address), LONG) AND 1) = 0 THEN
+                        GOTO cmdProcessingDone
+                    END IF
 
                     vw_realArrayIndex = 0
                     vw_blockSize = 1
@@ -578,7 +596,7 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                     ELSEIF vw_varType$ = "STRING" THEN
                         vw_varSize = LEN(vw_dummy%&)
                     ELSEIF INSTR(vw_varType$, "_FLOAT") > 0 THEN
-                        vw_varSize = 16 'long double...
+                        vw_varSize = _OFFSET(vw_floats(1)) - _OFFSET(vw_floats(0)) 'long double, which depends on the system
                         vw_value$ = LEFT$(vw_value$, vw_varSize)
                     END IF
 
@@ -660,64 +678,9 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                 END IF
                 vw_value$ = MID$(vw_lastWatchpoint$, 2)
                 vw_getBytesPosition& = 1
-                GOTO WatchpointCommands
+                GOSUB StoreWatchpoint
             CASE "set global watchpoint", "set local watchpoint", "clear global watchpoint", "clear local watchpoint"
-                WatchpointCommands:
-                vw_getBytes& = 4: GOSUB GetBytes: vw_tempIndex = CVL(vw_valueBytes$)
-                vw_getBytes& = 1: GOSUB GetBytes: vw_isArray = _CV(_BYTE, vw_valueBytes$)
-                vw_getBytes& = 4: GOSUB GetBytes: vw_originalVarLineNumber = CVL(vw_valueBytes$)
-                vw_getBytes& = 4: GOSUB GetBytes: vw_localIndex = CVL(vw_valueBytes$)
-                vw_getBytes& = 4: GOSUB GetBytes: vw_arrayTotalDimensions = CVL(vw_valueBytes$)
-                vw_getBytes& = vw_arrayTotalDimensions: GOSUB GetBytes: vw_arrayIndexes$ = vw_valueBytes$
-
-                vw_temp$ = LEFT$(vw_value$, vw_arrayTotalDimensions + 33)
-
-                vw_arrayTotalDimensions = vw_arrayTotalDimensions \ 4
-                vw_getBytes& = 4: GOSUB GetBytes: vw_arrayElementSize = CVL(vw_valueBytes$)
-                vw_getBytes& = 4: GOSUB GetBytes: vw_isUDT = (CVL(vw_valueBytes$) <> 0)
-                vw_getBytes& = 4: GOSUB GetBytes: vw_element = CVL(vw_valueBytes$)
-                vw_getBytes& = 4: GOSUB GetBytes: vw_elementOffset = CVL(vw_valueBytes$)
-                vw_getBytes& = 4: GOSUB GetBytes: vw_varSize = CVL(vw_valueBytes$)
-                IF vw_varSize = 0 THEN GOTO cmdProcessingDone
-                vw_getBytes& = 4: GOSUB GetBytes: vw_storage = CVL(vw_valueBytes$)
-                vw_getBytes& = 2: GOSUB GetBytes: vw_i = CVI(vw_valueBytes$)
-                IF vw_i THEN
-                    vw_getBytes& = vw_i: GOSUB GetBytes: vw_scope$ = vw_valueBytes$
-                END IF
-                vw_getBytes& = 2: GOSUB GetBytes: vw_i = CVI(vw_valueBytes$)
-                vw_getBytes& = vw_i: GOSUB GetBytes: vw_varType$ = vw_valueBytes$
-                vw_getBytes& = 2: GOSUB GetBytes: vw_i = CVI(vw_valueBytes$)
-                vw_getBytes& = vw_i: GOSUB GetBytes: vw_wpExpression$ = vw_valueBytes$
-
-                IF INSTR(vw_cmd$, " global ") THEN
-                    vw_buf$ = vw_globalWatchpoints$
-                ELSE
-                    vw_buf$ = vw_localWatchpoints$
-                END IF
-
-                vw_i = 0
-                vw_i = INSTR(vw_i + 1, vw_buf$, MKL$(-1))
-                DO WHILE vw_i
-                    IF MID$(vw_buf$, vw_i + 8, LEN(vw_temp$)) = vw_temp$ THEN EXIT DO
-                    vw_i = INSTR(vw_i + 1, vw_buf$, MKL$(-1))
-                LOOP
-
-                IF vw_i > 0 THEN
-                    'remove existing watchpoint for the same variable/index/element
-                    vw_j = CVL(MID$(vw_buf$, vw_i + 4, 4))
-                    vw_buf$ = LEFT$(vw_buf$, vw_i - 1) + MID$(vw_buf$, vw_i + vw_j + 8)
-                END IF
-
-                IF LEFT$(vw_cmd$, 4) = "set " THEN
-                    vw_value$ = vw_value$ + MKL$(LEN(vw_wpExpression$))
-                    vw_buf$ = vw_buf$ + MKL$(-1) + MKL$(LEN(vw_value$)) + vw_value$
-                END IF
-
-                IF INSTR(vw_cmd$, " global ") THEN
-                    vw_globalWatchpoints$ = vw_buf$
-                ELSE
-                    vw_localWatchpoints$ = vw_buf$
-                END IF
+                GOSUB StoreWatchpoint
             CASE "current sub"
                 vw_cmd$ = "current sub:" + LEFT$(vwatch_stack(vwatch_sublevel), INSTR(vwatch_stack(vwatch_sublevel), ",") - 1)
                 GOSUB SendCommand
@@ -737,6 +700,12 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
         END SELECT
 
         cmdProcessingDone:
+        IF INSTR("@set global address@set local address@set global watchpoint@set local watchpoint@", "@" + vw_cmd$ + "@") THEN
+            'what is changed from here isn't a change made by the program
+            vw_checkingWatchpoints = 1
+            GOSUB CheckWatchpoints
+            vw_checkingWatchpoints = 0
+        END IF
         GOSUB GetCommand
         IF vw_cmd$ = "" THEN
             'without an IDE there is nobody left to resume the program
@@ -811,7 +780,68 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
     vw_getBytesPosition& = vw_getBytesPosition& + vw_getBytes&
     RETURN
 
+    StoreWatchpoint:
+    'the expression is either a comparison, such as "> 5", or "changed"
+    vw_getBytes& = 4: GOSUB GetBytes: vw_tempIndex = CVL(vw_valueBytes$)
+    vw_getBytes& = 1: GOSUB GetBytes: vw_isArray = _CV(_BYTE, vw_valueBytes$)
+    vw_getBytes& = 4: GOSUB GetBytes: vw_originalVarLineNumber = CVL(vw_valueBytes$)
+    vw_getBytes& = 4: GOSUB GetBytes: vw_localIndex = CVL(vw_valueBytes$)
+    vw_getBytes& = 4: GOSUB GetBytes: vw_arrayTotalDimensions = CVL(vw_valueBytes$)
+    vw_getBytes& = vw_arrayTotalDimensions: GOSUB GetBytes: vw_arrayIndexes$ = vw_valueBytes$
+
+    vw_temp$ = LEFT$(vw_value$, vw_arrayTotalDimensions + 33)
+
+    vw_arrayTotalDimensions = vw_arrayTotalDimensions \ 4
+    vw_getBytes& = 4: GOSUB GetBytes: vw_arrayElementSize = CVL(vw_valueBytes$)
+    vw_getBytes& = 4: GOSUB GetBytes: vw_isUDT = (CVL(vw_valueBytes$) <> 0)
+    vw_getBytes& = 4: GOSUB GetBytes: vw_element = CVL(vw_valueBytes$)
+    vw_getBytes& = 4: GOSUB GetBytes: vw_elementOffset = CVL(vw_valueBytes$)
+    vw_getBytes& = 4: GOSUB GetBytes: vw_varSize = CVL(vw_valueBytes$)
+    IF vw_varSize = 0 THEN RETURN
+    vw_getBytes& = 4: GOSUB GetBytes: vw_storage = CVL(vw_valueBytes$)
+    vw_getBytes& = 2: GOSUB GetBytes: vw_i = CVI(vw_valueBytes$)
+    IF vw_i THEN
+        vw_getBytes& = vw_i: GOSUB GetBytes: vw_scope$ = vw_valueBytes$
+    END IF
+    vw_getBytes& = 2: GOSUB GetBytes: vw_i = CVI(vw_valueBytes$)
+    vw_getBytes& = vw_i: GOSUB GetBytes: vw_varType$ = vw_valueBytes$
+    vw_getBytes& = 2: GOSUB GetBytes: vw_i = CVI(vw_valueBytes$)
+    vw_getBytes& = vw_i: GOSUB GetBytes: vw_wpExpression$ = vw_valueBytes$
+
+    IF INSTR(vw_cmd$, " global ") THEN
+        vw_buf$ = vw_globalWatchpoints$
+    ELSE
+        vw_buf$ = vw_localWatchpoints$
+    END IF
+
+    vw_i = 0
+    vw_i = INSTR(vw_i + 1, vw_buf$, MKL$(-1))
+    DO WHILE vw_i
+        IF MID$(vw_buf$, vw_i + 8, LEN(vw_temp$)) = vw_temp$ THEN EXIT DO
+        vw_i = INSTR(vw_i + 1, vw_buf$, MKL$(-1))
+    LOOP
+
+    IF vw_i > 0 THEN
+        'remove existing watchpoint for the same variable/index/element
+        vw_j = CVL(MID$(vw_buf$, vw_i + 4, 4))
+        vw_buf$ = LEFT$(vw_buf$, vw_i - 1) + MID$(vw_buf$, vw_i + vw_j + 8)
+    END IF
+
+    IF LEFT$(vw_cmd$, 4) = "set " THEN
+        vw_value$ = vw_value$ + MKL$(LEN(vw_wpExpression$))
+        vw_buf$ = vw_buf$ + MKL$(-1) + MKL$(LEN(vw_value$)) + vw_value$
+    END IF
+
+    IF INSTR(vw_cmd$, " global ") THEN
+        vw_globalWatchpoints$ = vw_buf$
+    ELSE
+        vw_localWatchpoints$ = vw_buf$
+    END IF
+    RETURN
+
     CheckWatchpoints:
+    'vw_checkingWatchpoints is -1 to look for hits, and becomes 2 if there are any.
+    'It's 1 to only take note of the current values, for the "changed" ones.
     FOR vw_wpi = 1 TO 2
         IF vw_wpi = 1 AND LEN(vw_globalWatchpoints$) > 0 THEN
             vw_wpTemp$ = MID$(vw_globalWatchpoints$, 5)
@@ -830,8 +860,11 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
             vw_i = CVL(RIGHT$(vw_value$, 4))
             vw_wpExpression$ = MID$(vw_value$, LEN(vw_value$) - (4 + vw_i) + 1, vw_i)
 
+            IF vw_checkingWatchpoints = 1 AND LEFT$(vw_wpExpression$, 7) <> "changed" THEN _CONTINUE
+
             vw_getBytesPosition& = 1
             GOSUB getGlobalLocal
+            IF LEFT$(vw_wpExpression$, 7) = "changed" THEN GOSUB CheckChange: _CONTINUE
             IF vw_varType$ = "" THEN _CONTINUE
 
             IF INSTR(vw_varType$, "STRING") THEN
@@ -855,17 +888,17 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                 END IF
 
                 IF vw_op$ = "=" THEN
-                    IF vw_v1$ = vw_v2$ THEN GOTO WatchPointBreak
+                    IF vw_v1$ = vw_v2$ THEN GOSUB WatchPointBreak
                 ELSEIF vw_op$ = "<=" THEN
-                    IF vw_v2$ <= vw_v1$ THEN GOTO WatchPointBreak
+                    IF vw_v2$ <= vw_v1$ THEN GOSUB WatchPointBreak
                 ELSEIF vw_op$ = ">=" THEN
-                    IF vw_v2$ >= vw_v1$ THEN GOTO WatchPointBreak
+                    IF vw_v2$ >= vw_v1$ THEN GOSUB WatchPointBreak
                 ELSEIF vw_op$ = "<>" THEN
-                    IF vw_v1$ <> vw_v2$ THEN GOTO WatchPointBreak
+                    IF vw_v1$ <> vw_v2$ THEN GOSUB WatchPointBreak
                 ELSEIF vw_op$ = "<" THEN
-                    IF vw_v2$ < vw_v1$ THEN GOTO WatchPointBreak
+                    IF vw_v2$ < vw_v1$ THEN GOSUB WatchPointBreak
                 ELSEIF vw_op$ = ">" THEN
-                    IF vw_v2$ > vw_v1$ THEN GOTO WatchPointBreak
+                    IF vw_v2$ > vw_v1$ THEN GOSUB WatchPointBreak
                 END IF
             ELSE
                 IF LEFT$(vw_wpExpression$, 1) = "=" THEN
@@ -879,17 +912,17 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                 GOSUB GetV2
 
                 IF LEFT$(vw_wpExpression$, 1) = "=" THEN
-                    IF VAL(vw_v2$) = VAL(vw_v1$) THEN GOTO WatchPointBreak
+                    IF VAL(vw_v2$) = VAL(vw_v1$) THEN GOSUB WatchPointBreak
                 ELSEIF LEFT$(vw_wpExpression$, 2) = "<=" THEN
-                    IF VAL(vw_v2$) <= VAL(vw_v1$) THEN GOTO WatchPointBreak
+                    IF VAL(vw_v2$) <= VAL(vw_v1$) THEN GOSUB WatchPointBreak
                 ELSEIF LEFT$(vw_wpExpression$, 2) = ">=" THEN
-                    IF VAL(vw_v2$) >= VAL(vw_v1$) THEN GOTO WatchPointBreak
+                    IF VAL(vw_v2$) >= VAL(vw_v1$) THEN GOSUB WatchPointBreak
                 ELSEIF LEFT$(vw_wpExpression$, 2) = "<>" THEN
-                    IF VAL(vw_v2$) <> VAL(vw_v1$) THEN GOTO WatchPointBreak
+                    IF VAL(vw_v2$) <> VAL(vw_v1$) THEN GOSUB WatchPointBreak
                 ELSEIF LEFT$(vw_wpExpression$, 1) = "<" THEN
-                    IF VAL(vw_v2$) < VAL(vw_v1$) THEN GOTO WatchPointBreak
+                    IF VAL(vw_v2$) < VAL(vw_v1$) THEN GOSUB WatchPointBreak
                 ELSEIF LEFT$(vw_wpExpression$, 1) = ">" THEN
-                    IF VAL(vw_v2$) > VAL(vw_v1$) THEN GOTO WatchPointBreak
+                    IF VAL(vw_v2$) > VAL(vw_v1$) THEN GOSUB WatchPointBreak
                 END IF
             END IF
         LOOP
@@ -897,13 +930,59 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
     RETURN
 
     WatchPointBreak:
-    'send watchpoint info and pause
+    'the first one is reported, once all of them are checked
+    IF vw_checkingWatchpoints = 2 THEN RETURN
+    vw_wpHit$ = MKL$(vw_tempIndex) + MKL$(LEN(vw_arrayIndexes$)) + vw_arrayIndexes$ + MKL$(vw_elementOffset) + MKI$(LEN(vw_wpExpression$)) + vw_wpExpression$
     IF INSTR(vw_cmd$, "global") THEN
         vw_lastWatchpoint$ = "g" + vw_value$
     ELSE
         vw_lastWatchpoint$ = "l" + vw_value$
     END IF
     vw_checkingWatchpoints = 2
+    RETURN
+
+    CheckChange:
+    'the last known state is kept after "changed" in the watchpoint itself: which
+    'call the variable belongs to, then its bytes. There's none until it's first seen.
+    vw_oldState$ = MID$(vw_wpExpression$, 8)
+    vw_wpExpression$ = "changed"
+    vw_newState$ = ""
+    IF vw_varType$ = "" THEN
+        'a local variable keeps its value while other procedures run
+        IF vw_wpi = 2 AND vw_scope$ <> LEFT$(vwatch_stack(vwatch_sublevel), INSTR(vwatch_stack(vwatch_sublevel), ",") - 1) THEN RETURN
+    ELSEIF vw_wpi = 2 THEN
+        vw_newState$ = MID$(vw_calls$, vwatch_sublevel * 4 - 3, 4) + vw_buf$
+    ELSE
+        vw_newState$ = MKL$(0) + vw_buf$
+    END IF
+    IF vw_newState$ = vw_oldState$ THEN RETURN
+
+    'it can only change if it was there before, in the same call
+    vw_i = vw_checkingWatchpoints <> 1 AND LEN(vw_newState$) > 0 AND LEFT$(vw_oldState$, 4) = LEFT$(vw_newState$, 4)
+    IF vw_i <> 0 AND vw_varType$ = "_FLOAT" THEN
+        'some of its bytes aren't part of the number
+        vw_old## = _CV(_FLOAT, MID$(vw_oldState$, 5))
+        vw_new## = _CV(_FLOAT, vw_buf$)
+        IF vw_old## = vw_new## OR (vw_old## <> vw_old## AND vw_new## <> vw_new##) THEN RETURN
+    END IF
+
+    'put the new state in the watchpoint. What follows it in the list is in vw_wpTemp$,
+    'without the marker of the next one.
+    vw_value$ = LEFT$(vw_value$, LEN(vw_value$) - 4 - LEN(vw_oldState$)) + vw_newState$ + MKL$(7 + LEN(vw_newState$))
+    vw_j = LEN(vw_wpTemp$)
+    IF vw_j THEN vw_j = vw_j + 4
+    IF vw_wpi = 1 THEN
+        vw_globalWatchpoints$ = LEFT$(vw_globalWatchpoints$, LEN(vw_globalWatchpoints$) - vw_j - vw_wpj - 4) + MKL$(LEN(vw_value$)) + vw_value$ + RIGHT$(vw_globalWatchpoints$, vw_j)
+    ELSE
+        vw_localWatchpoints$ = LEFT$(vw_localWatchpoints$, LEN(vw_localWatchpoints$) - vw_j - vw_wpj - 4) + MKL$(LEN(vw_value$)) + vw_value$ + RIGHT$(vw_localWatchpoints$, vw_j)
+    END IF
+
+    IF vw_i THEN
+        GOSUB WatchPointBreak
+        'every change is reported, with the value before and after
+        vw_cmd$ = "value changed:" + MKL$(vw_tempIndex) + MKL$(LEN(vw_oldState$) - 4) + MID$(vw_oldState$, 5) + vw_buf$
+        GOSUB SendCommand
+    END IF
     RETURN
 
     GetV2:

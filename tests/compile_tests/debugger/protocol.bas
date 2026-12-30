@@ -11,6 +11,7 @@ DIM SHARED AS STRING buffer, text, value, errorText
 DIM start AS DOUBLE, doneFile AS STRING
 DIM SHARED ranges(2 TO 5, -1 TO 1) AS LONG 'number 12 in the list of global variables, see ArrayBounds$
 REDIM SHARED later(1) AS LONG: ERASE later
+DIM SHARED changes AS STRING
 
 IF COMMAND$(1) = "debuggee" THEN
     CHDIR _STARTDIR$
@@ -42,6 +43,13 @@ IF COMMAND$(1) = "debuggee" THEN
             n = 0 '@before
             n = 1: n = 2: IF n = 2 THEN n = 3 '@several
             n = 4 '@after
+        CASE "watch"
+            n = 1 '@watchstart
+            n = 1
+            n = 5
+            n = 5 '@changed
+            n = 6
+            n = 7 '@changedagain
         CASE "names"
             n = 0 '@start
             text = "a:b": IF n = 0 THEN n = 1 ELSE n = 2: REM x: y '@if
@@ -170,6 +178,17 @@ PRINT NextStop$(5, "after")
 Send "run"
 CLOSE #client
 
+PRINT "Pause when a value changes: ";
+Launch "watch", "", "watchstart", "run"
+text = NextStop$(5, "watchstart")
+Send "set global watchpoint:" + WatchedN$
+Send "step over"
+PRINT NextStop$(5, ""); ", then "; NextChange$("changed"); ", then "; NextChange$("changedagain")
+Send "clear last watchpoint"
+Send "run"
+PRINT "Without the watchpoint: "; NextStop$(5, "")
+CLOSE #client
+
 PRINT "Name each statement:"
 Launch "names", "", "start", "run"
 text = NextStop$(5, "start")
@@ -245,6 +264,21 @@ FUNCTION ReadHost$
     ReadHost$ = "nothing received"
 END FUNCTION
 
+' The variable "n", number 3 in the list of global variables, watched for changes.
+' It's as in ReadHost$, with one more number after the size of array elements.
+FUNCTION WatchedN$
+    WatchedN$ = MKL$(1) + CHR$(0) + MKL$(0) + MKL$(3) + MKL$(0) + MKL$(0) + MKL$(0) + MKL$(0) + MKL$(0) + _
+        MKL$(4) + MKL$(1) + MKI$(0) + MKI$(4) + "LONG" + MKI$(7) + "changed"
+END FUNCTION
+
+FUNCTION NextChange$ (expected$)
+    DIM where AS STRING
+    changes = ""
+    Send "run"
+    where = NextStop$(5, expected$)
+    NextChange$ = changes + where
+END FUNCTION
+
 FUNCTION ArrayBounds$ (slot AS LONG, dimensions AS LONG)
     DIM message AS STRING, started AS DOUBLE, i AS LONG, result AS STRING
     Send "get global bounds:" + MKL$(77) + MKL$(slot) + MKL$(dimensions)
@@ -296,7 +330,10 @@ FUNCTION NextStop$ (timeout!, expected$)
         IF Receive%%(message) THEN
             kind = LEFT$(message, INSTR(message + ":", ":") - 1)
             SELECT CASE kind
-                CASE "line number", "breakpoint", "error"
+                CASE "value changed"
+                    'watchpoint's number, size of the old value, old value and new value
+                    changes = changes + _TOSTR$(CVL(MID$(message, 23, 4))) + " to " + _TOSTR$(CVL(MID$(message, 27, 4))) + " "
+                CASE "line number", "breakpoint", "watchpoint", "error"
                     stoppedAt = CVL(RIGHT$(message, 4))
                     lastStop = stoppedAt
                     IF expected$ = "" THEN
