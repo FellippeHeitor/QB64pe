@@ -1,6 +1,8 @@
 $INCLUDEONCE
 $CHECKING:OFF
 DIM SHARED AS LONG vwatch_linenumber, vwatch_sublevel, vwatch_goto, vwatch_statement
+'how many files deep in $INCLUDEs the current line is
+DIM SHARED AS LONG vwatch_includelevel
 'set by the compiler when an error is about to be reported
 DIM SHARED AS LONG vwatch_errorline, vwatch_errorcode
 'set once no IDE is attached; the compiler checks it before calling SUB vwatch
@@ -14,6 +16,7 @@ vwatch_linenumber = 0
 vwatch_sublevel = 0
 vwatch_goto = 0
 vwatch_statement = 0
+vwatch_includelevel = 0
 vwatch_errorline = 0
 vwatch_errorcode = 0
 vwatch_bypass = 0

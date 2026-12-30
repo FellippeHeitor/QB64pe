@@ -1,0 +1,11 @@
+SUB Twice (n AS LONG)
+    total = total + n * 2
+END SUB
+$CHECKING:OFF
+SUB Unchecked
+    total = total + 1
+END SUB
+$CHECKING:ON
+SUB Fails
+    ERROR 5
+END SUB

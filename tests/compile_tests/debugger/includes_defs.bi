@@ -1,0 +1,2 @@
+$INCLUDEONCE
+CONST ten = 10

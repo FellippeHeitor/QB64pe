@@ -26,6 +26,19 @@ SUB WriteDebugSymbols (fileName AS STRING)
     NEXT
     PRINT #f, "],"
 
+    'files that are included, whose lines are numbered after those of the main one.
+    'A file included more than once has an entry for each time.
+    PRINT #f, JsonString$("files") + ": [";
+    separator = CHR$(10)
+    FOR i = 1 TO debugFileCount
+        PRINT #f, separator + "{" + JsonField$("path", JsonString$(debugFiles(i).path));
+        PRINT #f, "," + JsonField$("firstLine", _TOSTR$(debugFiles(i).firstLine));
+        PRINT #f, "," + JsonField$("lineCount", _TOSTR$(debugFiles(i).lineCount));
+        PRINT #f, "," + JsonField$("includedAt", _TOSTR$(debugFiles(i).includedAt)) + "}";
+        separator = "," + CHR$(10)
+    NEXT
+    PRINT #f, "],"
+
     PRINT #f, JsonString$("types") + ": [";
     separator = CHR$(10)
     FOR udt = 1 TO lasttype

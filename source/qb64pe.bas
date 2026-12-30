@@ -46,7 +46,7 @@ DIM SHARED NoExeSaved AS _BYTE
 
 DIM SHARED vWatchStatement AS LONG 'separators after the start of the current statement, see SeparatorsFrom&
 DIM SHARED vWatchNewVariable$, vWatchVariableExclusions$
-vWatchVariableExclusions$ = "@__LONG_VWATCH_LINENUMBER@__LONG_VWATCH_SUBLEVEL@__LONG_VWATCH_GOTO@__LONG_VWATCH_STATEMENT@__LONG_VWATCH_ERRORLINE@__LONG_VWATCH_ERRORCODE@__BYTE_VWATCH_BYPASS@" + _
+vWatchVariableExclusions$ = "@__LONG_VWATCH_LINENUMBER@__LONG_VWATCH_SUBLEVEL@__LONG_VWATCH_GOTO@__LONG_VWATCH_STATEMENT@__LONG_VWATCH_INCLUDELEVEL@__LONG_VWATCH_ERRORLINE@__LONG_VWATCH_ERRORCODE@__BYTE_VWATCH_BYPASS@" + _
               "__STRING_VWATCH_SUBNAME@__STRING_VWATCH_CALLSTACK@__ARRAY_BYTE_VWATCH_BREAKPOINTS" + _
               "@__ARRAY_BYTE_VWATCH_SKIPLINES@__STRING_VWATCH_INTERNALSUBNAME@__ARRAY_STRING_VWATCH_STACK@"
 
@@ -137,7 +137,9 @@ TYPE usedVarList
     AS LONG arrayElementSize
     AS LONG hashNext 'next entry in this one's hash bucket, see varListHashTable()
     AS _BYTE used, watch, isarray, displayFormat 'displayFormat: 0=DEC;1=HEX;2=BIN;3=OCT
+    AS _BYTE isInternal 'TRUE if it's in a file that isn't the user's, see incIsInternal()
     AS STRING name, cname, varType, includedFile, subfunc
+    AS STRING includedPath 'empty if isInternal
     AS STRING watchRange, indexes, elements, elementTypes 'for Arrays and UDTs
     AS STRING elementOffset, storage
 END TYPE
@@ -152,7 +154,7 @@ CONST varListHashMask = (2 ^ varListHashBits) - 1
 REDIM SHARED varListHashTable(varListHashMask) AS LONG
 
 DIM SHARED typeDefinitions$, backupTypeDefinitions$
-DIM SHARED totalVariablesCreated AS LONG, totalMainVariablesCreated AS LONG
+DIM SHARED totalVariablesCreated AS LONG, totalUserVariablesCreated AS LONG
 DIM SHARED totalWarnings AS LONG, warningListItems AS LONG, lastWarningHeader AS STRING
 DIM SHARED duplicateConstWarning AS _BYTE, warningsissued AS _BYTE
 DIM SHARED emptySCWarning AS _BYTE, maxLineNumber AS LONG
@@ -350,8 +352,7 @@ DIM SHARED ideerrorline AS LONG 'set by qb64-error(...) to the line number it wo
 DIM SHARED idemessage AS STRING 'set by qb64-error(...) to the error message to be reported, this
 'is later passed to the ide in message #8
 
-DIM SHARED IDEStartAtLine AS LONG, errorLineInInclude AS LONG
-DIM SHARED warningInInclude AS LONG, warningInIncludeLine AS LONG
+DIM SHARED IDEStartAtLine AS LONG
 DIM SHARED compilelog$
 
 '$INCLUDE:'ide\config\cfg_global.bas'
@@ -422,6 +423,23 @@ DIM SHARED incname(100) AS STRING 'must be full path as given
 DIM SHARED inclinenumber(100) AS LONG
 DIM SHARED incIsInternal(100) AS LONG 'TRUE if incname$(n) came from an internal/auto-include (support files, $USELIBRARY) rather than a user $INCLUDE
 DIM SHARED incerror AS STRING
+DIM SHARED incData(100) AS STRING 'contents of each file being included, which may have changes that are only in the IDE
+DIM SHARED incDataPos(100) AS LONG
+DIM SHARED incRealName(100) AS STRING 'like incname(), but never in lowercase
+DIM SHARED incOpenFile(100) AS LONG 'its number, if it's open in the IDE
+DIM SHARED incIndent(100) AS LONG 'how far the line that includes it is indented
+
+'The files the debugger can stop in besides the main one, in the order they are included.
+'A file included twice is here twice. Only filled in if $DEBUG is used.
+TYPE debugFileType
+    path AS STRING
+    firstLine AS LONG 'number of its first line for the debugger, see DebugLine&
+    lineCount AS LONG
+    includedAt AS LONG 'the line, numbered in the same way, that includes it
+END TYPE
+REDIM SHARED debugFiles(10) AS debugFileType
+DIM SHARED debugFileCount AS LONG, debugFreeLine AS LONG
+DIM SHARED incDebugFirst(100) AS LONG 'firstLine of each file being included
 
 'Magic constant used to replace . in elements when it is not a UDT access
 DIM SHARED fix046 AS STRING
@@ -650,8 +668,9 @@ DIM SHARED findidinternal AS LONG
 DIM SHARED currentid AS LONG 'is the index of the last ID accessed
 DIM SHARED linenumber AS LONG, reallinenumber AS LONG, totallinenumber AS LONG, definingtypeerror AS LONG
 DIM SHARED wholeline AS STRING
-DIM SHARED firstLineNumberLabelvWatch AS LONG, lastLineNumberLabelvWatch AS LONG
-DIM SHARED vWatchUsedLabels AS STRING, vWatchUsedSkipLabels AS STRING
+DIM SHARED firstLineNumberLabelvWatch AS LONG
+DIM SHARED vWatchUsedLabels AS STRING 'has a character 1 at the position of each line the debugger can stop at
+DIM SHARED vWatchProcLabels AS STRING, vWatchProcSkipLabels AS STRING 'lines with a label in the current procedure, as MKL$
 DIM SHARED linefragment AS STRING
 
 DIM SHARED arrayprocessinghappened AS INTEGER
@@ -1112,6 +1131,16 @@ IF INSTR(idemessage$, sp$) THEN
     IF inclevel > 0 THEN idemessage$ = idemessage$ + incerror$
 END IF
 
+'where the IDE goes to when asked to show the error
+ideErrorMainLine = ideerrorline
+ideErrorFile$ = ""
+IF inclevel > 0 _ANDALSO LEN(incerror$) _ANDALSO INSTR(idemessage$, incerror$) THEN
+    IF incIsInternal(inclevel) = 0 THEN
+        ideErrorFile$ = incRealName(inclevel)
+        ideErrorFileLine = inclinenumber(inclevel)
+    END IF
+END IF
+
 sendc$ = CHR$(8) + idemessage$ + MKL$(ideerrorline)
 GOTO sendcommand
 
@@ -1440,7 +1469,6 @@ fooindwel = 0
 layout = ""
 layoutok = 0
 inclevel = 0
-errorLineInInclude = 0
 addmetainclude$ = ""
 nextrunlineindex = 1
 lasttype = 0
@@ -1592,7 +1620,7 @@ UserDefineList$ = UserDefineListPresets$
 UserDefineCount = UserDefineCountPresets
 totalVariablesCreated = 0
 typeDefinitions$ = ""
-totalMainVariablesCreated = 0
+totalUserVariablesCreated = 0
 REDIM SHARED usedVariableList(1000) AS usedVarList
 REDIM SHARED varListHashTable(varListHashMask) AS LONG
 totalWarnings = 0
@@ -1601,12 +1629,12 @@ emptySCWarning = 0
 warningListItems = 0
 lastWarningHeader = ""
 vWatchUsedLabels = SPACE$(1000)
-vWatchUsedSkipLabels = SPACE$(1000)
 firstLineNumberLabelvWatch = 0
 REDIM SHARED warning$(1000)
 REDIM SHARED warningLines(1000) AS LONG
 REDIM SHARED warningIncLines(1000) AS LONG
 REDIM SHARED warningIncFiles(1000) AS STRING
+REDIM SHARED warningIncPaths(1000) AS STRING 'empty for files that aren't the user's
 maxLineNumber = 0
 uniquenumbern = 0
 scopeuniquen = 0
@@ -3221,7 +3249,6 @@ DO
         END IF
 
         IF inclevel = 100 THEN
-            FOR fh = 200 TO 299: CLOSE #fh: NEXT fh 'close all includes
             a$ = "Too many indwelling INCLUDE files": GOTO errmes
         END IF
         '1. Verify file exists (location is either (a)relative to source file or (b)absolute)
@@ -3246,10 +3273,9 @@ DO
                 qberrorhappened3: '***
                 IF qberrorhappened = -3 THEN
                     '=== BEGIN: handling $INCLUDEONCE ===
-                    incDAT$ = SPACE$(LOF(fh))
-                    GET #fh, , incDAT$
-                    CLOSE #fh 'as we skip the regular CLOSE when $INCLUDEONCE
-                    incDAT$ = UCASE$(incDAT$)
+                    CLOSE #fh
+                    incText$ = IdeIncludeText$(f$): incPath$ = f$ 'as they are, unlike the next ones
+                    incDAT$ = UCASE$(incText$)
                     incPOS& = INSTR(incDAT$, "$INCLUDEONCE" + MKI$(&H0A0D))
                     IF incPOS& = 0 OR incPOS& > 1 THEN
                         IF incPOS& = 0 THEN incPOS& = INSTR(incDAT$, "$INCLUDEONCE" + CHR$(10))
@@ -3269,7 +3295,6 @@ DO
                         WEND
                     END IF
                     WriteBufLine IncOneBuf, _FULLPATH$(f$)
-                    OPEN f$ FOR BINARY AS #fh 'reopen and continue
                     '=== END: handling $INCLUDEONCE ===
                     EXIT FOR '***
                 END IF
@@ -3279,19 +3304,17 @@ DO
         IF qberrorhappened <> -3 THEN qberrorhappened = 0: a$ = "File " + a$ + " not found": GOTO errmes
         qberrorhappened = 0
         inclevel = inclevel + 1: incname$(inclevel) = f$: inclinenumber(inclevel) = 0: incIsInternal(inclevel) = incIsInternalNow
+        OpenIncludeText incPath$, incText$
     END IF 'fall through to next section...
     '--------------------
     DO WHILE inclevel
 
-        fh = 199 + inclevel
         '2. Feed next line
-        IF EOF(fh) = 0 THEN
-            LINE INPUT #fh, x$
+        IF NextIncludeLine%%(x$) THEN
 
             wholeline$ = x$
             inclinenumber(inclevel) = inclinenumber(inclevel) + 1
             'create extended error string 'incerror$'
-            errorLineInInclude = inclinenumber(inclevel)
             e$ = " in line " + _TOSTR$(inclinenumber(inclevel)) + " of " + incname$(inclevel)
             IF autoIncludingFile <> 0 THEN e$ = e$ + " auto-included" ELSE e$ = e$ + " included"
             IF inclevel > 1 THEN
@@ -3317,7 +3340,7 @@ DO
             GOTO ideprepass
         END IF
         '3. Close & return control
-        CLOSE #fh
+        incData(inclevel) = ""
         inclevel = inclevel - 1
         skipInc1:
         IF autoIncludingFile <> 0 AND (inclevel = 0 OR mainEndLine = 2) THEN
@@ -3351,6 +3374,10 @@ lineinput3index = 1 'reset input line
 
 'ide specific
 ide3:
+'the gap is for debuggers that send the main file's line count with some room
+debugFileCount = 0
+debugFreeLine = _IIF(idemode, IdeMainLines&, linenumber) + 100
+
 'All real definitions are registered, including those read from include files.
 'Validate on the second pass at the DECLARE source location, not here.
 BasicDeclareResolve
@@ -4111,7 +4138,7 @@ DO
                 inclinenump$ = inclinenump$ + "," + CHR$(34) + thisincname$ + CHR$(34)
             END IF
             IF CheckingOn THEN
-                IF GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 THEN temp$ = vWatchErrorCall$(linenumber) ELSE temp$ = ""
+                IF GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% THEN temp$ = vWatchErrorCall$(DebugLine&) ELSE temp$ = ""
                 WriteBufLineCpp MainTxtBuf, "if(qbevent){" + temp$ + "evnt(" + _TOSTR$(linenumber) + inclinenump$ + ");r=0;}"
             END IF
             IF n = 1 THEN GOTO finishednonexec
@@ -4170,7 +4197,7 @@ DO
                     inclinenump$ = inclinenump$ + "," + CHR$(34) + thisincname$ + CHR$(34)
                 END IF
                 IF CheckingOn THEN
-                    IF GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 THEN temp$ = vWatchErrorCall$(linenumber) ELSE temp$ = ""
+                    IF GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% THEN temp$ = vWatchErrorCall$(DebugLine&) ELSE temp$ = ""
                     WriteBufLineCpp MainTxtBuf, "if(qbevent){" + temp$ + "evnt(" + _TOSTR$(linenumber) + inclinenump$ + ");r=0;}"
                 END IF
                 entireline$ = RIGHT$(entireline$, LEN(entireline$) - x3): u$ = UCASE$(entireline$)
@@ -5621,7 +5648,7 @@ DO
 
             subfuncret$ = ""
             IF GetRCStateVar(vWatchOn) = 1 AND firstLineNumberLabelvWatch > 0 THEN
-                vWatchAddLabel linenumber, -1
+                vWatchAddLabel DebugLine&, -1
                 closeMainVwatchSection
                 firstLineNumberLabelvWatch = 0
             END IF
@@ -6066,6 +6093,7 @@ DO
                     WriteBufLineCpp MainTxtBuf, "qbs_cleanup(qbs_tmp_base,0);"
                     WriteBufLineCpp MainTxtBuf, "qbs_set(__STRING_VWATCH_INTERNALSUBNAME,qbs_new_txt_len(" + CHR$(34) + subfunc + CHR$(34) + "," + _TOSTR$(LEN(subfunc)) + "));"
                     WriteBufLineCpp MainTxtBuf, "qbs_cleanup(qbs_tmp_base,0);"
+                    WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_INCLUDELEVEL= " + _TOSTR$(inclevel) + ";"
                     WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_LINENUMBER=-2; SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars);"
                     WriteBufLineCpp MainTxtBuf, "}"
                 END IF
@@ -6216,27 +6244,21 @@ DO
                 dimstatic = 0
                 WriteBufLineCpp MainTxtBuf, "exit_subfunc:;"
                 IF GetRCStateVar(vWatchOn) THEN
-                    IF CheckingOn = 1 AND inclinenumber(inclevel) = 0 THEN
-                        vWatchAddLabel linenumber, 0
-                        WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_STATEMENT= " + _TOSTR$(vWatchStatement) + "; *__LONG_VWATCH_LINENUMBER= " + _TOSTR$(linenumber) + "; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars); if (*__LONG_VWATCH_GOTO>0) goto VWATCH_SETNEXTLINE; if (*__LONG_VWATCH_GOTO<0) goto VWATCH_SKIPLINE;"
+                    IF CheckingOn = 1 AND vWatchTracksFile%% THEN
+                        vWatchCheckpoint ""
                         vWatchAddLabel 0, -1
                     END IF
                     WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_SUBLEVEL=*__LONG_VWATCH_SUBLEVEL- 1 ;"
 
-                    IF inclinenumber(inclevel) = 0 AND firstLineNumberLabelvWatch > 0 THEN
+                    IF firstLineNumberLabelvWatch > 0 THEN
                         WriteBufLineCpp MainTxtBuf, "goto VWATCH_SKIPSETNEXTLINE;"
                         WriteBufLineCpp MainTxtBuf, "VWATCH_SETNEXTLINE:;"
                         WriteBufLineCpp MainTxtBuf, "switch (*__LONG_VWATCH_GOTO) {"
-                        FOR i = firstLineNumberLabelvWatch TO lastLineNumberLabelvWatch
-                            WHILE i > LEN(vWatchUsedLabels)
-                                vWatchUsedLabels = vWatchUsedLabels + SPACE$(1000)
-                                vWatchUsedSkipLabels = vWatchUsedSkipLabels + SPACE$(1000)
-                            WEND
-                            IF ASC(vWatchUsedLabels, i) = 1 THEN
-                                WriteBufLineCpp MainTxtBuf, "    case " + _TOSTR$(i) + ":"
-                                WriteBufLineCpp MainTxtBuf, "        goto VWATCH_LABEL_" + _TOSTR$(i) + ";"
-                                WriteBufLineCpp MainTxtBuf, "        break;"
-                            END IF
+                        FOR i = 1 TO LEN(vWatchProcLabels) STEP 4
+                            x$ = _TOSTR$(CVL(MID$(vWatchProcLabels, i, 4)))
+                            WriteBufLineCpp MainTxtBuf, "    case " + x$ + ":"
+                            WriteBufLineCpp MainTxtBuf, "        goto VWATCH_LABEL_" + x$ + ";"
+                            WriteBufLineCpp MainTxtBuf, "        break;"
                         NEXT
                         WriteBufLineCpp MainTxtBuf, "    default:"
                         WriteBufLineCpp MainTxtBuf, "        *__LONG_VWATCH_GOTO=*__LONG_VWATCH_LINENUMBER;"
@@ -6245,12 +6267,11 @@ DO
 
                         WriteBufLineCpp MainTxtBuf, "VWATCH_SKIPLINE:;"
                         WriteBufLineCpp MainTxtBuf, "switch (*__LONG_VWATCH_GOTO) {"
-                        FOR i = firstLineNumberLabelvWatch TO lastLineNumberLabelvWatch
-                            IF ASC(vWatchUsedSkipLabels, i) = 1 THEN
-                                WriteBufLineCpp MainTxtBuf, "    case -" + _TOSTR$(i) + ":"
-                                WriteBufLineCpp MainTxtBuf, "        goto VWATCH_SKIPLABEL_" + _TOSTR$(i) + ";"
-                                WriteBufLineCpp MainTxtBuf, "        break;"
-                            END IF
+                        FOR i = 1 TO LEN(vWatchProcSkipLabels) STEP 4
+                            x$ = _TOSTR$(CVL(MID$(vWatchProcSkipLabels, i, 4)))
+                            WriteBufLineCpp MainTxtBuf, "    case -" + x$ + ":"
+                            WriteBufLineCpp MainTxtBuf, "        goto VWATCH_SKIPLABEL_" + x$ + ";"
+                            WriteBufLineCpp MainTxtBuf, "        break;"
                         NEXT
                         WriteBufLineCpp MainTxtBuf, "}"
 
@@ -6506,9 +6527,8 @@ DO
                     IF controltype(controllevel) <> 2 THEN a$ = "NEXT without FOR": GOTO errmes
                     IF n <> 1 AND controlvalue(controllevel) <> currentid THEN a$ = "Incorrect variable after NEXT": GOTO errmes
                     WriteBufLineCpp MainTxtBuf, "fornext_continue_" + controlid(controllevel) + ":;"
-                    IF GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 AND CheckingOn = 1 THEN
-                        vWatchAddLabel linenumber, 0
-                        WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_STATEMENT= " + _TOSTR$(vWatchStatement) + "; *__LONG_VWATCH_LINENUMBER= " + _TOSTR$(linenumber) + "; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars); if (*__LONG_VWATCH_GOTO>0) goto VWATCH_SETNEXTLINE; if (*__LONG_VWATCH_GOTO<0) goto VWATCH_SKIPLINE;"
+                    IF GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% AND CheckingOn = 1 THEN
+                        vWatchCheckpoint ""
                     END IF
                     WriteBufLineCpp MainTxtBuf, "}"
                     WriteBufLineCpp MainTxtBuf, "fornext_exit_" + controlid(controllevel) + ":;"
@@ -6556,9 +6576,8 @@ DO
                 IF Error_Happened THEN GOTO errmes
                 IF stringprocessinghappened THEN e$ = cleanupstringprocessingcall$ + e$ + ")"
                 IF (typ AND ISSTRING) THEN a$ = "WHILE ERROR! Cannot accept a STRING type.": GOTO errmes
-                IF CheckingOn = 1 AND GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 THEN
-                    vWatchAddLabel linenumber, 0
-                    WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_STATEMENT= " + _TOSTR$(vWatchStatement) + "; *__LONG_VWATCH_LINENUMBER= " + _TOSTR$(linenumber) + "; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars); if (*__LONG_VWATCH_GOTO>0) goto VWATCH_SETNEXTLINE; if (*__LONG_VWATCH_GOTO<0) goto VWATCH_SKIPLINE;"
+                IF CheckingOn = 1 AND GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% THEN
+                    vWatchCheckpoint ""
                 END IF
                 WriteBufLineCpp MainTxtBuf, "while((" + e$ + ")||is_error_pending()){"
             ELSE
@@ -6616,16 +6635,14 @@ DO
                 IF stringprocessinghappened THEN e$ = cleanupstringprocessingcall$ + e$ + ")"
                 IF (typ AND ISSTRING) THEN a$ = "DO ERROR! Cannot accept a STRING type.": GOTO errmes
                 IF whileuntil = 1 THEN WriteBufLineCpp MainTxtBuf, "while((" + e$ + ")||is_error_pending()){" ELSE WriteBufLineCpp MainTxtBuf, "while((!(" + e$ + "))||is_error_pending()){"
-                IF CheckingOn = 1 AND GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 THEN
-                    vWatchAddLabel linenumber, 0
-                    WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_STATEMENT= " + _TOSTR$(vWatchStatement) + "; *__LONG_VWATCH_LINENUMBER= " + _TOSTR$(linenumber) + "; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars); if (*__LONG_VWATCH_GOTO>0) goto VWATCH_SETNEXTLINE; if (*__LONG_VWATCH_GOTO<0) goto VWATCH_SKIPLINE;"
+                IF CheckingOn = 1 AND GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% THEN
+                    vWatchCheckpoint ""
                 END IF
                 controltype(controllevel) = 4
             ELSE
                 controltype(controllevel) = 3
-                IF GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 AND CheckingOn = 1 THEN
-                    vWatchAddLabel linenumber, 0
-                    WriteBufLineCpp MainTxtBuf, "do{*__LONG_VWATCH_STATEMENT= " + _TOSTR$(vWatchStatement) + "; *__LONG_VWATCH_LINENUMBER= " + _TOSTR$(linenumber) + "; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars); if (*__LONG_VWATCH_GOTO>0) goto VWATCH_SETNEXTLINE; if (*__LONG_VWATCH_GOTO<0) goto VWATCH_SKIPLINE;"
+                IF GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% AND CheckingOn = 1 THEN
+                    vWatchCheckpoint "do{"
                 ELSE
                     WriteBufLineCpp MainTxtBuf, "do{"
                 END IF
@@ -6658,17 +6675,15 @@ DO
                 IF stringprocessinghappened THEN e$ = cleanupstringprocessingcall$ + e$ + ")"
                 IF (typ AND ISSTRING) THEN a$ = "LOOP ERROR! Cannot accept a STRING type.": GOTO errmes
                 WriteBufLineCpp MainTxtBuf, "dl_continue_" + controlid(controllevel) + ":;"
-                IF CheckingOn = 1 AND GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 THEN
-                    vWatchAddLabel linenumber, 0
-                    WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_STATEMENT= " + _TOSTR$(vWatchStatement) + "; *__LONG_VWATCH_LINENUMBER= " + _TOSTR$(linenumber) + "; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars); if (*__LONG_VWATCH_GOTO>0) goto VWATCH_SETNEXTLINE; if (*__LONG_VWATCH_GOTO<0) goto VWATCH_SKIPLINE;"
+                IF CheckingOn = 1 AND GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% THEN
+                    vWatchCheckpoint ""
                 END IF
                 IF whileuntil = 1 THEN WriteBufLineCpp MainTxtBuf, "}while((" + e$ + ")&&(!is_error_pending()));" ELSE WriteBufLineCpp MainTxtBuf, "}while((!(" + e$ + "))&&(!is_error_pending()));"
             ELSE
                 WriteBufLineCpp MainTxtBuf, "dl_continue_" + controlid(controllevel) + ":;"
 
-                IF CheckingOn = 1 AND GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 THEN
-                    vWatchAddLabel linenumber, 0
-                    WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_STATEMENT= " + _TOSTR$(vWatchStatement) + "; *__LONG_VWATCH_LINENUMBER= " + _TOSTR$(linenumber) + "; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars); if (*__LONG_VWATCH_GOTO>0) goto VWATCH_SETNEXTLINE; if (*__LONG_VWATCH_GOTO<0) goto VWATCH_SKIPLINE;"
+                IF CheckingOn = 1 AND GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% THEN
+                    vWatchCheckpoint ""
                 END IF
 
                 IF controltype(controllevel) = 4 THEN
@@ -6820,9 +6835,8 @@ DO
             e$ = evaluatetotyp(e$, ctyp)
             IF Error_Happened THEN GOTO errmes
 
-            IF CheckingOn = 1 AND GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 THEN
-                vWatchAddLabel linenumber, 0
-                WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_STATEMENT= " + _TOSTR$(vWatchStatement) + "; *__LONG_VWATCH_LINENUMBER= " + _TOSTR$(linenumber) + "; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars); if (*__LONG_VWATCH_GOTO>0) goto VWATCH_SETNEXTLINE; if (*__LONG_VWATCH_GOTO<0) goto VWATCH_SKIPLINE;"
+            IF CheckingOn = 1 AND GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% THEN
+                vWatchCheckpoint ""
             END IF
 
             WriteBufLineCpp MainTxtBuf, "fornext_step" + u$ + "=" + e$ + ";"
@@ -6906,9 +6920,8 @@ DO
         IF firstelement$ = "ELSEIF" THEN
             IF CheckingOn THEN
                 WriteBufLineCpp MainTxtBuf, statementlabel$ + ":;": dynscope = 1
-                IF GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 THEN
-                    vWatchAddLabel linenumber, 0
-                    WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_STATEMENT= " + _TOSTR$(vWatchStatement) + "; *__LONG_VWATCH_LINENUMBER= " + _TOSTR$(linenumber) + "; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars); if (*__LONG_VWATCH_GOTO>0) goto VWATCH_SETNEXTLINE; if (*__LONG_VWATCH_GOTO<0) goto VWATCH_SKIPLINE;"
+                IF GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% THEN
+                    vWatchCheckpoint ""
                 END IF
             END IF
             FOR i = controllevel TO 1 STEP -1
@@ -6948,9 +6961,8 @@ DO
         IF firstelement$ = "IF" THEN
             IF CheckingOn THEN
                 WriteBufLineCpp MainTxtBuf, statementlabel$ + ":;": dynscope = 1
-                IF GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 THEN
-                    vWatchAddLabel linenumber, 0
-                    WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_STATEMENT= " + _TOSTR$(vWatchStatement) + "; *__LONG_VWATCH_LINENUMBER= " + _TOSTR$(linenumber) + "; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars); if (*__LONG_VWATCH_GOTO>0) goto VWATCH_SETNEXTLINE; if (*__LONG_VWATCH_GOTO<0) goto VWATCH_SKIPLINE;"
+                IF GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% THEN
+                    vWatchCheckpoint ""
                 END IF
             END IF
 
@@ -7032,9 +7044,8 @@ DO
             END IF
 
             'an implied END IF isn't in the source, so the debugger shouldn't stop at it
-            IF impliedendif = 0 AND CheckingOn = 1 AND GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 THEN
-                vWatchAddLabel linenumber, 0
-                WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_STATEMENT= " + _TOSTR$(vWatchStatement) + "; *__LONG_VWATCH_LINENUMBER= " + _TOSTR$(linenumber) + "; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars); if (*__LONG_VWATCH_GOTO>0) goto VWATCH_SETNEXTLINE; if (*__LONG_VWATCH_GOTO<0) goto VWATCH_SKIPLINE;"
+            IF impliedendif = 0 AND CheckingOn = 1 AND GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% THEN
+                vWatchCheckpoint ""
             END IF
 
             WriteBufLineCpp MainTxtBuf, "}"
@@ -7053,9 +7064,8 @@ DO
         IF firstelement$ = "SELECT" THEN
             IF CheckingOn THEN
                 WriteBufLineCpp MainTxtBuf, statementlabel$ + ":;": dynscope = 1
-                IF GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 THEN
-                    vWatchAddLabel linenumber, 0
-                    WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_STATEMENT= " + _TOSTR$(vWatchStatement) + "; *__LONG_VWATCH_LINENUMBER= " + _TOSTR$(linenumber) + "; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars); if (*__LONG_VWATCH_GOTO>0) goto VWATCH_SETNEXTLINE; if (*__LONG_VWATCH_GOTO<0) goto VWATCH_SKIPLINE;"
+                IF GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% THEN
+                    vWatchCheckpoint ""
                 END IF
             END IF
 
@@ -7179,9 +7189,8 @@ DO
             WriteBufLineCpp MainTxtBuf, "sc_" + controlid(controllevel) + "_end:;"
             IF controltype(controllevel) < 10 OR controltype(controllevel) > 17 THEN a$ = "END SELECT without SELECT CASE": GOTO errmes
 
-            IF CheckingOn = 1 AND GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 THEN
-                vWatchAddLabel linenumber, 0
-                WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_STATEMENT= " + _TOSTR$(vWatchStatement) + "; *__LONG_VWATCH_LINENUMBER= " + _TOSTR$(linenumber) + "; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars); if (*__LONG_VWATCH_GOTO>0) goto VWATCH_SETNEXTLINE; if (*__LONG_VWATCH_GOTO<0) goto VWATCH_SKIPLINE;"
+            IF CheckingOn = 1 AND GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% THEN
+                vWatchCheckpoint ""
             END IF
 
             IF SelectCaseCounter > 0 AND SelectCaseHasCaseBlock(SelectCaseCounter) = 0 THEN
@@ -7298,9 +7307,8 @@ DO
 
             IF CheckingOn THEN
                 WriteBufLineCpp MainTxtBuf, statementlabel$ + ":;": dynscope = 1
-                IF GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 THEN
-                    vWatchAddLabel linenumber, 0
-                    WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_STATEMENT= " + _TOSTR$(vWatchStatement) + "; *__LONG_VWATCH_LINENUMBER= " + _TOSTR$(linenumber) + "; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars); if (*__LONG_VWATCH_GOTO>0) goto VWATCH_SETNEXTLINE; if (*__LONG_VWATCH_GOTO<0) goto VWATCH_SKIPLINE;"
+                IF GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% THEN
+                    vWatchCheckpoint ""
                 END IF
             END IF
 
@@ -7487,9 +7495,8 @@ DO
     'static scope commands:
 
     IF CheckingOn THEN
-        IF GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 THEN
-            vWatchAddLabel linenumber, 0
-            WriteBufLineCpp MainTxtBuf, "do{*__LONG_VWATCH_STATEMENT= " + _TOSTR$(vWatchStatement) + "; *__LONG_VWATCH_LINENUMBER= " + _TOSTR$(linenumber) + "; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars); if (*__LONG_VWATCH_GOTO>0) goto VWATCH_SETNEXTLINE; if (*__LONG_VWATCH_GOTO<0) goto VWATCH_SKIPLINE;"
+        IF GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% THEN
+            vWatchCheckpoint "do{"
         ELSE
             WriteBufLineCpp MainTxtBuf, "do{"
         END IF
@@ -10158,7 +10165,7 @@ DO
                 thisincname$ = MID$(incname$(inclevel), LEN(thisincname$) + 1)
                 inclinenump$ = inclinenump$ + "," + CHR$(34) + thisincname$ + CHR$(34)
             END IF
-            IF GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 THEN temp$ = vWatchErrorCall$(linenumber) ELSE temp$ = ""
+            IF GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% THEN temp$ = vWatchErrorCall$(DebugLine&) ELSE temp$ = ""
             WriteBufLineCpp MainTxtBuf, "if(qbevent){" + temp$ + "evnt(" + _TOSTR$(linenumber) + inclinenump$ + ");}" 'non-resumable error check (cannot exit without handling errors)
             WriteBufLineCpp MainTxtBuf, "exit_code=" + e$ + ";"
             l$ = l$ + sp + l2$
@@ -10182,7 +10189,7 @@ DO
                 thisincname$ = MID$(incname$(inclevel), LEN(thisincname$) + 1)
                 inclinenump$ = inclinenump$ + "," + CHR$(34) + thisincname$ + CHR$(34)
             END IF
-            IF GetRCStateVar(vWatchOn) = 1 AND CheckingOn = 1 AND inclinenumber(inclevel) = 0 THEN temp$ = vWatchErrorCall$(linenumber) ELSE temp$ = ""
+            IF GetRCStateVar(vWatchOn) = 1 AND CheckingOn = 1 AND vWatchTracksFile%% THEN temp$ = vWatchErrorCall$(DebugLine&) ELSE temp$ = ""
             WriteBufLineCpp MainTxtBuf, "if(qbevent){" + temp$ + "evnt(" + _TOSTR$(linenumber) + inclinenump$ + ");}" 'non-resumable error check (cannot exit without handling errors)
             WriteBufLineCpp MainTxtBuf, "exit_code=" + e$ + ";"
             l$ = l$ + sp + l2$
@@ -10190,8 +10197,8 @@ DO
 
 
         IF GetRCStateVar(vWatchOn) THEN
-            IF inclinenumber(inclevel) = 0 THEN
-                vWatchAddLabel linenumber, 0
+            IF vWatchTracksFile%% THEN
+                vWatchAddLabel DebugLine&, 0
             END IF
             WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_LINENUMBER= 0; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars);"
         END IF
@@ -10215,9 +10222,9 @@ DO
                 'note: this value is currently ignored but evaluated for checking reasons
             END IF
             layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
-            IF GetRCStateVar(vWatchOn) = 1 AND CheckingOn = 1 AND inclinenumber(inclevel) = 0 THEN
+            IF GetRCStateVar(vWatchOn) = 1 AND CheckingOn = 1 AND vWatchTracksFile%% THEN
                 WriteBufLineCpp MainTxtBuf, "*__LONG_VWATCH_LINENUMBER=-3; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars); if (*__LONG_VWATCH_GOTO>0) goto VWATCH_SETNEXTLINE; if (*__LONG_VWATCH_GOTO<0) goto VWATCH_SKIPLINE;"
-                vWatchAddLabel linenumber, 0
+                vWatchAddLabel DebugLine&, 0
             ELSE
                 WriteBufLineCpp MainTxtBuf, "close_program=1;"
                 WriteBufLineCpp MainTxtBuf, "end();"
@@ -12834,7 +12841,7 @@ DO
         inclinenump$ = inclinenump$ + "," + CHR$(34) + thisincname$ + CHR$(34)
     END IF
     IF CheckingOn THEN
-        IF GetRCStateVar(vWatchOn) = 1 AND inclinenumber(inclevel) = 0 THEN temp$ = vWatchErrorCall$(linenumber) ELSE temp$ = ""
+        IF GetRCStateVar(vWatchOn) = 1 AND vWatchTracksFile%% THEN temp$ = vWatchErrorCall$(DebugLine&) ELSE temp$ = ""
         IF dynscope THEN
             dynscope = 0
             WriteBufLineCpp MainTxtBuf, "if(qbevent){" + temp$ + "evnt(" + _TOSTR$(linenumber) + inclinenump$ + ");if(r)goto " + statementlabel$ + ";}"
@@ -12848,6 +12855,14 @@ DO
     IF layoutdone = 0 THEN layoutok = 0 'invalidate layout if not handled
 
     IF continuelinefrom = 0 THEN 'note: manager #2 requires this condition
+
+        IF inclevel THEN
+            'the $INCLUDE file on screen is formatted too, not only the program
+            IF idemode _ANDALSO ideCurrentFile _ANDALSO incOpenFile(inclevel) = ideCurrentFile THEN
+                GOSUB composeLayout
+                IdeFormatIncludeLine inclinenumber(inclevel)
+            END IF
+        END IF
 
         'Include Manager #2 '***
         IF LEN(addmetainclude$) THEN
@@ -12884,7 +12899,6 @@ DO
             END IF
 
             IF inclevel = 100 THEN
-                FOR fh = 200 TO 299: CLOSE #fh: NEXT fh 'close all includes
                 a$ = "Too many indwelling INCLUDE files": GOTO errmes
             END IF
             '1. Verify file exists (location is either (a)relative to source file or (b)absolute)
@@ -12909,10 +12923,9 @@ DO
                     qberrorhappened2: '***
                     IF qberrorhappened = -2 THEN
                         '=== BEGIN: handling $INCLUDEONCE ===
-                        incDAT$ = SPACE$(LOF(fh))
-                        GET #fh, , incDAT$
-                        CLOSE #fh 'as we skip the regular CLOSE when $INCLUDEONCE
-                        incDAT$ = UCASE$(incDAT$)
+                        CLOSE #fh
+                        incText$ = IdeIncludeText$(f$): incPath$ = f$ 'as they are, unlike the next ones
+                        incDAT$ = UCASE$(incText$)
                         incPOS& = INSTR(incDAT$, "$INCLUDEONCE" + MKI$(&H0A0D))
                         IF incPOS& = 0 OR incPOS& > 1 THEN
                             IF incPOS& = 0 THEN incPOS& = INSTR(incDAT$, "$INCLUDEONCE" + CHR$(10))
@@ -12933,7 +12946,6 @@ DO
                         END IF
                         WriteBufLine IncOneBuf, _FULLPATH$(f$)
                         WriteBufLine ExtDepBuf, "INCL: " + _FULLPATH$(f$)
-                        OPEN f$ FOR BINARY AS #fh 'reopen and continue
                         '=== END: handling $INCLUDEONCE ===
                         EXIT FOR '***
                     END IF
@@ -12942,19 +12954,19 @@ DO
             NEXT
             IF qberrorhappened <> -2 THEN qberrorhappened = 0: a$ = "File " + a$ + " not found": GOTO errmes
             qberrorhappened = 0
+            AddDebugFile incPath$, incText$, incIsInternalNow
             inclevel = inclevel + 1: incname$(inclevel) = f$: inclinenumber(inclevel) = 0: incIsInternal(inclevel) = incIsInternalNow
+            OpenIncludeText incPath$, incText$
+            incIndent(inclevel) = controllevel - (definingtype > 0) - (declaringlibrary > 0)
         END IF 'fall through to next section...
         '--------------------
         DO WHILE inclevel
-            fh = 199 + inclevel
             '2. Feed next line
-            IF EOF(fh) = 0 THEN
-                LINE INPUT #fh, x$
+            IF NextIncludeLine%%(x$) THEN
                 a3$ = x$
                 continuelinefrom = 0
                 inclinenumber(inclevel) = inclinenumber(inclevel) + 1
                 'create extended error string 'incerror$'
-                errorLineInInclude = inclinenumber(inclevel)
                 e$ = " in line " + _TOSTR$(inclinenumber(inclevel)) + " of " + incname$(inclevel)
                 IF autoIncludingFile <> 0 THEN e$ = e$ + " auto-included" ELSE e$ = e$ + " included"
                 IF inclevel > 1 THEN
@@ -12977,7 +12989,7 @@ DO
                 GOTO compileline
             END IF
             '3. Close & return control
-            CLOSE #fh
+            incData(inclevel) = ""
             inclevel = inclevel - 1
             skipInc2:
             IF (inclevel = 0 OR mainEndLine = 2) THEN
@@ -13015,23 +13027,7 @@ DO
 
     IF continuelinefrom THEN GOTO compileline 'continue processing other commands on line
 
-    IF LEN(layoutcomment$) THEN
-        IF LEN(layout$) THEN layout$ = layout$ + sp + layoutcomment$ ELSE layout$ = layoutcomment$
-    END IF
-
-    IF layoutok = 0 THEN
-        layout$ = _TRIM$(layoutoriginal$)
-    ELSE
-        'reverse '046' changes present in autolayout
-        layout$ = StrReplace$(layout$, fix046$, ".")
-    END IF
-    x = lhscontrollevel: IF controllevel < lhscontrollevel THEN x = controllevel
-    IF definingtype = 2 THEN x = x + 1
-    IF definingtype > 0 THEN definingtype = 2
-    IF declaringlibrary = 2 THEN x = x + 1
-    IF declaringlibrary > 0 THEN declaringlibrary = 2
-    layout$ = SPACE$(x) + layout$
-    IF linecontinuation THEN layout$ = ""
+    GOSUB composeLayout
 
     IF idemode THEN GOTO ideret4 'return control to IDE
     IF lastLineReturn = 1 THEN EXIT DO
@@ -13056,6 +13052,30 @@ IF lastLineReturn = 0 THEN
     a3$ = ""
     GOTO compileline
 END IF
+
+GOTO ide5
+
+'puts together layout$ for the line that was just compiled
+composeLayout:
+IF LEN(layoutcomment$) THEN
+    IF LEN(layout$) THEN layout$ = layout$ + sp + layoutcomment$ ELSE layout$ = layoutcomment$
+END IF
+
+IF layoutok = 0 THEN
+    layout$ = _TRIM$(layoutoriginal$)
+ELSE
+    'reverse '046' changes present in autolayout
+    layout$ = StrReplace$(layout$, fix046$, ".")
+END IF
+x = lhscontrollevel: IF controllevel < lhscontrollevel THEN x = controllevel
+IF definingtype = 2 THEN x = x + 1
+IF definingtype > 0 THEN definingtype = 2
+IF declaringlibrary = 2 THEN x = x + 1
+IF declaringlibrary > 0 THEN declaringlibrary = 2
+IF inclevel THEN x = _MAX(x - incIndent(inclevel), 0)
+layout$ = SPACE$(x) + layout$
+IF linecontinuation THEN layout$ = ""
+RETURN
 
 ide5:
 linenumber = 0
@@ -13844,6 +13864,8 @@ IF NOT IgnoreWarnings THEN
         FOR i = 1 TO totalVariablesCreated
             IF usedVariableList(i).used = 0 THEN
                 addWarning usedVariableList(i).linenumber, usedVariableList(i).includeLevel, usedVariableList(i).includedLine, usedVariableList(i).includedFile, header$, usedVariableList(i).name + SPACE$((maxVarNameLen + 1) - LEN(usedVariableList(i).name)) + "  " + usedVariableList(i).varType
+                'the file isn't being read anymore, so addWarning doesn't know this
+                IF idemode THEN warningIncPaths(warningListItems) = usedVariableList(i).includedPath
             END IF
         NEXT
     END IF
@@ -18210,20 +18232,71 @@ SUB vWatchVariable (this$, action AS _BYTE)
     END SELECT
 END SUB
 
+' Whether the debugger can stop in the file being compiled. QB64pe's own files and
+' libraries are always stepped over.
+FUNCTION vWatchTracksFile%%
+    vWatchTracksFile%% = (incIsInternal(inclevel) = 0 OR inclevel = 0)
+END FUNCTION
+
+' The number the debugger knows the current line by. Lines of the main file have
+' their own number, and each file included gets a block of numbers after those,
+' see debugFiles().
+FUNCTION DebugLine&
+    IF inclevel = 0 THEN
+        DebugLine& = linenumber
+    ELSE
+        DebugLine& = incDebugFirst(inclevel) + inclinenumber(inclevel) - 1
+    END IF
+END FUNCTION
+
+' Called when a file starts being included, before inclevel is increased
+SUB AddDebugFile (path AS STRING, contents AS STRING, isInternal AS LONG)
+    DIM AS LONG position, lineCount
+
+    incDebugFirst(inclevel + 1) = 0
+    IF isInternal OR GetRCStateVar(vWatchOn) = 0 THEN EXIT SUB
+
+    lineCount = 1
+    position = INSTR(contents, CHR$(10))
+    DO WHILE position
+        lineCount = lineCount + 1
+        position = INSTR(position + 1, contents, CHR$(10))
+    LOOP
+
+    debugFileCount = debugFileCount + 1
+    IF debugFileCount > UBOUND(debugFiles) THEN REDIM _PRESERVE debugFiles(debugFileCount * 2) AS debugFileType
+    debugFiles(debugFileCount).path = _FULLPATH$(path)
+    debugFiles(debugFileCount).firstLine = debugFreeLine
+    debugFiles(debugFileCount).lineCount = lineCount
+    debugFiles(debugFileCount).includedAt = DebugLine&
+    incDebugFirst(inclevel + 1) = debugFreeLine
+    debugFreeLine = debugFreeLine + lineCount
+END SUB
+
+' Lets the debugger stop before the current statement. prefix$ is C++ that has to
+' come after the label.
+SUB vWatchCheckpoint (prefix$)
+    vWatchAddLabel DebugLine&, 0
+    WriteBufLineCpp MainTxtBuf, prefix$ + "*__LONG_VWATCH_STATEMENT= " + _TOSTR$(vWatchStatement) + "; *__LONG_VWATCH_INCLUDELEVEL= " + _TOSTR$(inclevel) + "; *__LONG_VWATCH_LINENUMBER= " + _TOSTR$(DebugLine&) + "; if (!*__BYTE_VWATCH_BYPASS) SUB_VWATCH((ptrszint*)vwatch_global_vars,(ptrszint*)vwatch_local_vars); if (*__LONG_VWATCH_GOTO>0) goto VWATCH_SETNEXTLINE; if (*__LONG_VWATCH_GOTO<0) goto VWATCH_SKIPLINE;"
+END SUB
+
 SUB vWatchAddLabel (this AS LONG, lastLine AS _BYTE)
     STATIC prevLabel AS LONG, prevSkip AS LONG
 
     IF lastLine = 0 THEN
         WHILE this > LEN(vWatchUsedLabels)
             vWatchUsedLabels = vWatchUsedLabels + SPACE$(1000)
-            vWatchUsedSkipLabels = vWatchUsedSkipLabels + SPACE$(1000)
         WEND
 
         IF firstLineNumberLabelvWatch = 0 THEN
             firstLineNumberLabelvWatch = this
+            vWatchProcLabels = ""
+            vWatchProcSkipLabels = ""
+            prevLabel = 0
+            prevSkip = 0
         ELSE
             IF prevSkip <> prevLabel THEN
-                ASC(vWatchUsedSkipLabels, prevLabel) = 1
+                vWatchProcSkipLabels = vWatchProcSkipLabels + MKL$(prevLabel)
                 WriteBufLineCpp MainTxtBuf, "VWATCH_SKIPLABEL_" + _TOSTR$(prevLabel) + ":;"
                 prevSkip = prevLabel
             END IF
@@ -18231,13 +18304,13 @@ SUB vWatchAddLabel (this AS LONG, lastLine AS _BYTE)
 
         IF prevLabel <> this THEN
             ASC(vWatchUsedLabels, this) = 1
+            vWatchProcLabels = vWatchProcLabels + MKL$(this)
             WriteBufLineCpp MainTxtBuf, "VWATCH_LABEL_" + _TOSTR$(this) + ":;"
             prevLabel = this
-            lastLineNumberLabelvWatch = this
         END IF
     ELSE
         IF prevSkip <> prevLabel THEN
-            ASC(vWatchUsedSkipLabels, prevLabel) = 1
+            vWatchProcSkipLabels = vWatchProcSkipLabels + MKL$(prevLabel)
             WriteBufLineCpp MainTxtBuf, "VWATCH_SKIPLABEL_" + _TOSTR$(prevLabel) + ":;"
             prevSkip = prevLabel
         END IF
@@ -18245,19 +18318,19 @@ SUB vWatchAddLabel (this AS LONG, lastLine AS _BYTE)
 END SUB
 
 SUB closeMainVwatchSection
-    FOR i = firstLineNumberLabelvWatch TO lastLineNumberLabelvWatch
-        IF ASC(vWatchUsedLabels, i) = 1 THEN
-            WriteBufLine VWatchMainDispatchBuf, "    case " + _TOSTR$(i) + ":"
-            WriteBufLine VWatchMainDispatchBuf, "        goto VWATCH_LABEL_" + _TOSTR$(i) + ";"
-            WriteBufLine VWatchMainDispatchBuf, "        break;"
-        END IF
+    DIM i AS LONG, label AS STRING
+
+    FOR i = 1 TO LEN(vWatchProcLabels) STEP 4
+        label = _TOSTR$(CVL(MID$(vWatchProcLabels, i, 4)))
+        WriteBufLine VWatchMainDispatchBuf, "    case " + label + ":"
+        WriteBufLine VWatchMainDispatchBuf, "        goto VWATCH_LABEL_" + label + ";"
+        WriteBufLine VWatchMainDispatchBuf, "        break;"
     NEXT
-    FOR i = firstLineNumberLabelvWatch TO lastLineNumberLabelvWatch
-        IF ASC(vWatchUsedSkipLabels, i) = 1 THEN
-            WriteBufLine VWatchMainSkipBuf, "    case -" + _TOSTR$(i) + ":"
-            WriteBufLine VWatchMainSkipBuf, "        goto VWATCH_SKIPLABEL_" + _TOSTR$(i) + ";"
-            WriteBufLine VWatchMainSkipBuf, "        break;"
-        END IF
+    FOR i = 1 TO LEN(vWatchProcSkipLabels) STEP 4
+        label = _TOSTR$(CVL(MID$(vWatchProcSkipLabels, i, 4)))
+        WriteBufLine VWatchMainSkipBuf, "    case -" + label + ":"
+        WriteBufLine VWatchMainSkipBuf, "        goto VWATCH_SKIPLABEL_" + label + ";"
+        WriteBufLine VWatchMainSkipBuf, "        break;"
     NEXT
 END SUB
 
@@ -27098,9 +27171,7 @@ FUNCTION lineformat$ (a$)
             a2$ = LEFT$(a2$, LEN(a2$) - 1)
 
             IF inclevel THEN
-                fh = 199 + inclevel
-                IF EOF(fh) THEN GOTO lineformatdone2
-                LINE INPUT #fh, a$
+                IF NextIncludeLine%%(a$) = 0 THEN GOTO lineformatdone2
                 inclinenumber(inclevel) = inclinenumber(inclevel) + 1
                 GOTO includecont 'note: should not increase linenumber
             END IF
@@ -30329,15 +30400,18 @@ SUB manageVariableList (__name$, __cname$, localIndex AS LONG, action AS _BYTE)
                 usedVariableList(i).storage = ""
                 usedVariableList(i).linenumber = linenumber
                 usedVariableList(i).includeLevel = inclevel
+                usedVariableList(i).isInternal = inclevel > 0 _ANDALSO incIsInternal(inclevel) <> 0
+                IF usedVariableList(i).isInternal = 0 THEN totalUserVariablesCreated = totalUserVariablesCreated + 1
                 IF inclevel > 0 THEN
                     usedVariableList(i).includedLine = inclinenumber(inclevel)
                     thisincname$ = getfilepath$(incname$(inclevel))
                     thisincname$ = MID$(incname$(inclevel), LEN(thisincname$) + 1)
                     usedVariableList(i).includedFile = thisincname$
+                    usedVariableList(i).includedPath = _IIF(usedVariableList(i).isInternal, "", incRealName(inclevel))
                 ELSE
-                    totalMainVariablesCreated = totalMainVariablesCreated + 1
                     usedVariableList(i).includedLine = 0
                     usedVariableList(i).includedFile = ""
+                    usedVariableList(i).includedPath = ""
                 END IF
                 usedVariableList(i).scope = subfuncn
                 usedVariableList(i).subfunc = subfunc
@@ -30399,6 +30473,27 @@ SUB manageVariableList (__name$, __cname$, localIndex AS LONG, action AS _BYTE)
     END SELECT
 END SUB
 
+' Starts reading the $INCLUDE file at the current inclevel
+SUB OpenIncludeText (path$, text$)
+    incData(inclevel) = text$
+    incDataPos(inclevel) = 1
+    incRealName(inclevel) = path$
+    IF idemode THEN incOpenFile(inclevel) = IdeFileNumber&(path$) ELSE incOpenFile(inclevel) = 0
+END SUB
+
+' The next line of the $INCLUDE file at the current inclevel. FALSE at its end.
+FUNCTION NextIncludeLine%% (a$)
+    DIM AS LONG first, last
+    first = incDataPos(inclevel)
+    IF first > LEN(incData(inclevel)) THEN EXIT FUNCTION
+    last = INSTR(first, incData(inclevel), CHR$(10))
+    IF last = 0 THEN last = LEN(incData(inclevel)) + 1
+    incDataPos(inclevel) = last + 1
+    a$ = MID$(incData(inclevel), first, last - first)
+    IF RIGHT$(a$, 1) = CHR$(13) THEN a$ = LEFT$(a$, LEN(a$) - 1)
+    NextIncludeLine%% = _TRUE
+END FUNCTION
+
 SUB addWarning (whichLineNumber AS LONG, includeLevel AS LONG, incLineNumber AS LONG, incFileName$, header$, text$)
     warningsissued = -1
     totalWarnings = totalWarnings + 1
@@ -30446,9 +30541,15 @@ SUB addWarning (whichLineNumber AS LONG, includeLevel AS LONG, incLineNumber AS 
                 thisincname$ = MID$(incFileName$, LEN(thisincname$) + 1)
                 warningIncLines(warningListItems) = incLineNumber
                 warningIncFiles(warningListItems) = thisincname$
+                IF incIsInternal(includeLevel) THEN
+                    warningIncPaths(warningListItems) = ""
+                ELSE
+                    warningIncPaths(warningListItems) = incRealName(includeLevel)
+                END IF
             ELSE
                 warningIncLines(warningListItems) = 0
                 warningIncFiles(warningListItems) = ""
+                warningIncPaths(warningListItems) = ""
             END IF
         END IF
     END IF
@@ -30460,6 +30561,7 @@ SUB addWarning (whichLineNumber AS LONG, includeLevel AS LONG, incLineNumber AS 
         REDIM _PRESERVE warningLines(warningListItems + 999) AS LONG
         REDIM _PRESERVE warningIncLines(warningListItems + 999) AS LONG
         REDIM _PRESERVE warningIncFiles(warningListItems + 999) AS STRING
+        REDIM _PRESERVE warningIncPaths(warningListItems + 999) AS STRING
     END IF
     RETURN
 END SUB

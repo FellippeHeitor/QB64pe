@@ -1,11 +1,11 @@
 $INCLUDEONCE
 $CHECKING:OFF
 SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
-    STATIC AS LONG vw_ideHost, vw_breakpointCount, vw_skipCount, vw_timeout, vw_startLevel, vw_lastLine
+    STATIC AS LONG vw_ideHost, vw_breakpointCount, vw_skipCount, vw_timeout, vw_startLevel, vw_lastLine, vw_startIncludeLevel
     STATIC AS LONG vw_runToLine, vw_originalVarLineNumber, vw_callCount
     STATIC AS _BYTE vw_pauseMode, vw_stepOver, vw_setNextLine, vw_hwndSent, vw_stepStatement
     STATIC AS _OFFSET vw_ideHwnd
-    STATIC vw_buffer$, vw_globalWatchpoints$, vw_localWatchpoints$, vw_lastWatchpoint$, vw_calls$
+    STATIC vw_buffer$, vw_globalWatchpoints$, vw_localWatchpoints$, vw_lastWatchpoint$, vw_calls$, vw_entryIncludeLevels$
     STATIC vw_floats(1) AS _FLOAT
     DIM AS LONG vw_i, vw_j, vw_tempIndex, vw_localIndex, vw_varSize, vw_cmdSize
     DIM AS LONG vw_arrayElementSize, vw_element, vw_elementOffset, vw_storage, vw_blockSize
@@ -98,7 +98,9 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                         vwatch_skiplines(CVL(vw_temp$)) = -1
                     NEXT
                 CASE "run"
-                    IF vwatch_breakpoints(vwatch_linenumber) THEN EXIT DO
+                    IF vwatch_linenumber > 0 AND vwatch_linenumber <= UBOUND(vwatch_breakpoints) THEN
+                        IF vwatch_breakpoints(vwatch_linenumber) THEN EXIT DO
+                    END IF
                     vw_pauseMode = _FALSE
                     EXIT SUB
                 CASE "break"
@@ -125,6 +127,7 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
         vw_ideHost = 0
         EXIT SUB
     ELSEIF vwatch_linenumber = -1 THEN
+        IF vwatch_errorline > UBOUND(vwatch_breakpoints) THEN EXIT SUB
         'report an error, then wait for commands so that variables can be inspected.
         'The program shows its own error message once it's told to go on.
         vwatch_linenumber = vwatch_errorline
@@ -149,6 +152,8 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
         vw_callCount = vw_callCount + 1
         IF LEN(vw_calls$) < vwatch_sublevel * 4 THEN vw_calls$ = vw_calls$ + SPACE$(vwatch_sublevel * 4)
         MID$(vw_calls$, vwatch_sublevel * 4 - 3, 4) = MKL$(vw_callCount)
+        IF LEN(vw_entryIncludeLevels$) < LEN(vw_calls$) THEN vw_entryIncludeLevels$ = vw_entryIncludeLevels$ + SPACE$(LEN(vw_calls$) - LEN(vw_entryIncludeLevels$))
+        MID$(vw_entryIncludeLevels$, vwatch_sublevel * 4 - 3, 4) = MKL$(vwatch_includelevel)
         EXIT SUB
     ELSEIF vwatch_linenumber = -3 THEN
         'handle STOP - instead of quitting, pause execution
@@ -206,6 +211,10 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
             GOSUB RequestFailed
     END SELECT
 
+    'lines of $INCLUDE files are numbered after those of the main file. An IDE that
+    'doesn't know about them only counts the lines of the main file, so they are stepped over
+    IF vwatch_linenumber > UBOUND(vwatch_breakpoints) THEN EXIT SUB
+
     vw_sameLine = (vwatch_linenumber = vw_lastLine AND NOT vw_setNextLine)
     IF vw_sameLine AND NOT vw_pauseNow THEN
         'only "step" stops at the other statements of a line
@@ -233,6 +242,8 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
 
     IF vw_stepOver AND vwatch_sublevel > vw_startLevel AND vwatch_breakpoints(vwatch_linenumber) = 0 THEN
         EXIT SUB
+    ELSEIF vw_stepOver AND vwatch_sublevel = vw_startLevel AND vwatch_includelevel > vw_startIncludeLevel AND vwatch_breakpoints(vwatch_linenumber) = 0 THEN
+        EXIT SUB 'code included right in the middle of the one being stepped over
     ELSEIF vw_stepOver AND vwatch_sublevel = vw_startLevel THEN
         vw_stepOver = _FALSE
         vw_pauseMode = _TRUE
@@ -291,12 +302,22 @@ SUB vwatch (globalVariables AS _OFFSET, localVariables AS _OFFSET)
                 vw_pauseMode = _TRUE
                 vw_stepOver = _TRUE
                 vw_startLevel = vwatch_sublevel
+                vw_startIncludeLevel = vwatch_includelevel
                 _KEYCLEAR: vwatch_starttimers
                 EXIT SUB
             CASE "step out"
                 vw_pauseMode = _TRUE
                 vw_stepOver = _TRUE
-                vw_startLevel = vwatch_sublevel - 1
+                vw_i = 0 'include level of the current procedure, or of the main module
+                IF vwatch_sublevel > 1 THEN vw_i = CVL(MID$(vw_entryIncludeLevels$, vwatch_sublevel * 4 - 3, 4))
+                IF vwatch_includelevel > vw_i THEN
+                    'in code included in the middle of the procedure, so step out of that
+                    vw_startLevel = vwatch_sublevel
+                    vw_startIncludeLevel = vwatch_includelevel - 1
+                ELSE
+                    vw_startLevel = vwatch_sublevel - 1
+                    vw_startIncludeLevel = 100 'wherever it was called from
+                END IF
                 _KEYCLEAR: vwatch_starttimers
                 EXIT SUB
             CASE "free"

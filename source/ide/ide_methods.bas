@@ -38,27 +38,28 @@ FUNCTION ide (ignore)
     ignore = ignore 'just to clear warnings of unused variables
     IF idecommand$ <> "" THEN cmd = ASC(idecommand$)
     IF cmd = 3 THEN 'request next line (compiler->ide)
-        IF idecompiledline < iden THEN
-            IF idecompiledline < idesy OR idecompiledline > idesy + (idewy - 9) THEN 'off screen?
+        mainLines = IdeMainLines&
+        IF idecompiledline < mainLines THEN
+            IF ideCurrentFile <> 0 OR idecompiledline < idesy OR idecompiledline > idesy + (idewy - 9) THEN 'off screen?
                 IF _EXIT AND 1 THEN ideexit = 1
                 IF ideexit = 0 THEN
                     GetInput 'check for new input
                     IF iCHANGED = 0 AND mB = 0 THEN
                         indented$ = apply_layout_indent$(idecompiledline$)
-                        IF LEN(indented$) _ANDALSO idecompiledline$ <> indented$ THEN idesetline idecompiledline, indented$
+                        IF LEN(indented$) _ANDALSO idecompiledline$ <> indented$ THEN IdeSetMainLine idecompiledline, indented$
 
                         idecompiledline = idecompiledline + 1
-                        idecompiledline$ = idegetline(idecompiledline)
+                        idecompiledline$ = IdeMainLine$(idecompiledline)
                         ide = 4
                         idereturn$ = idecompiledline$
 
                         'Update compilation progress on the status bar
                         IF ideautorun <> 0 _ORELSE idemanualcheck <> 0 THEN
                             IF prepass THEN
-                                status.progress$ = _TOSTR$(INT((idecompiledline * 100) / (iden * 2)))
+                                status.progress$ = _TOSTR$(INT((idecompiledline * 100) / (mainLines * 2)))
                                 status.progress$ = STRING$(3 - LEN(status.progress$), 32) + status.progress$ + "%"
                             ELSE
-                                status.progress$ = _TOSTR$(INT(((iden + idecompiledline) * 100) / (iden * 2)))
+                                status.progress$ = _TOSTR$(INT(((mainLines + idecompiledline) * 100) / (mainLines * 2)))
                                 status.progress$ = STRING$(3 - LEN(status.progress$), 32) + status.progress$ + "%"
                             END IF
                             IdeInfo = CHR$(0) + status.progress$
@@ -190,8 +191,8 @@ FUNCTION ide2 (ignore)
 
     IF c$ = CHR$(100) THEN 'special call for next line (usually for the purpose of line continuation)
         idecompiledline = idecompiledline + 1 'must increment (to trigger no more lines avail. message later)
-        IF idecompiledline < iden THEN
-            idecompiledline$ = idegetline(idecompiledline)
+        IF idecompiledline < IdeMainLines& THEN
+            idecompiledline$ = IdeMainLine$(idecompiledline)
             idereturn$ = idecompiledline$
         ELSE
             idecompiledline$ = ""
@@ -254,6 +255,9 @@ FUNCTION ide2 (ignore)
         ViewMenuCompilerWarnings = i
         menu$(ViewMenuID, ViewMenuCompilerWarnings) = "Compiler #Warnings...  Ctrl+W": i = i + 1
         menuDesc$(m, i - 1) = "Displays a list of recent code warnings"
+        menu$(m, i) = "$#Include File  Ctrl+E": i = i + 1
+        menuDesc$(m, i - 1) = "Opens the $INCLUDE file on this line. On other lines of an $INCLUDE file, goes back."
+        ViewMenuFirstFile = i + 1
         menusize(m) = i - 1
 
         m = m + 1: i = 0: SearchMenuID = m
@@ -576,6 +580,9 @@ FUNCTION ide2 (ignore)
                     idet$ = _INFLATE$(ideundotxt$, ox&)
                 END IF
                 CLOSE #150
+                IdeRestoreIncludes
+            ELSE
+                IdeWriteFileList 'which forgets them
             END IF
         END IF
 
@@ -752,12 +759,12 @@ FUNCTION ide2 (ignore)
 
             layout$ = indent$ + layout$
 
-            IF idecy <> idecompiledline OR idelayoutallow <> 0 THEN
+            IF idecy <> idecompiledline OR idelayoutallow <> 0 OR ideCurrentFile <> 0 THEN
                 idelayoutallow = 0
 
                 IF idecompiledline$ <> layout$ THEN
-                    idesetline idecompiledline, layout$
-                    IF idecompiledline >= idesy AND idecompiledline <= (idesy + 16) THEN skipdisplay = _FALSE
+                    IdeSetMainLine idecompiledline, layout$
+                    IF ideCurrentFile = 0 AND idecompiledline >= idesy AND idecompiledline <= (idesy + 16) THEN skipdisplay = _FALSE
                 END IF
 
             ELSE
@@ -830,6 +837,9 @@ FUNCTION ide2 (ignore)
         SELECT CASE IdeDebugMode
             CASE 1 'clean exit
                 IdeDebugMode = 0
+                'after an error, stay where it happened
+                IF idefocusline = 0 THEN IdeShowFile debugFileBefore
+                debugNumber = 0: debugFileLine = 0
                 idefocusline = 0
                 debugnextline = 0
             CASE 2 'right-click detected; invoke contextual menu
@@ -1087,12 +1097,17 @@ FUNCTION ide2 (ignore)
                 ELSE
                     a$ = MID$(c$, 2, LEN(c$) - 5)
 
-                    l = CVL(RIGHT$(c$, 4)): IF l <> 0 THEN idefocusline = l
+                    l = CVL(RIGHT$(c$, 4))
+                    IF LEN(ideErrorFile$) THEN errorFile = IdeFileNumber&(ideErrorFile$) ELSE errorFile = 0
+                    IF ideCurrentFile <> 0 AND errorFile = ideCurrentFile THEN l = ideErrorFileLine
+                    'in the program, that's the line that includes the file
+                    errorHere = ideCurrentFile = 0 OR errorFile = ideCurrentFile
+                    IF l <> 0 AND errorHere THEN idefocusline = l
 
                     x = 2
                     y = idewy - 3
 
-                    IF l <> 0 AND idecy = l THEN onCurrentLine = LEN(a$): a$ = a$ + CHR$(1) + " on current line"
+                    IF l <> 0 AND errorHere AND idecy = l THEN onCurrentLine = LEN(a$): a$ = a$ + CHR$(1) + " on current line"
 
                     hasReference = INSTR(a$, " - Reference: ")
                     IF hasReference THEN
@@ -1109,8 +1124,14 @@ FUNCTION ide2 (ignore)
                     errininc = INSTR(a$, "included")
                     printWrapStatus x, y, x, a$
 
-                    IF l <> 0 AND idecy <> l THEN
-                        a$ = " on line" + STR$(l) + ShortcutLabel$(" (click here or Ctrl+Shift+G to jump there)")
+                    IF l <> 0 AND (idecy <> l OR NOT errorHere OR LEN(ideErrorFile$) <> 0 AND errorFile <> ideCurrentFile) THEN
+                        a$ = ""
+                        IF NOT errorHere THEN
+                            a$ = " in " + IdeFileName$(0) + " on line" + STR$(l)
+                        ELSEIF idecy <> l THEN
+                            a$ = " on line" + STR$(l)
+                        END IF
+                        a$ = a$ + ShortcutLabel$(" (click here or Ctrl+Shift+G to jump there)")
                         COLOR 11, 1
                         printWrapStatus POS(0), CSRLIN, 2, a$
                         statusarealink = 2
@@ -1404,7 +1425,8 @@ FUNCTION ide2 (ignore)
                 beginCompile:
                 idecompiling = 1
                 ide2 = 2
-                idecompiledline$ = idegetline(1)
+                IdeRefreshFiles _FALSE
+                idecompiledline$ = IdeMainLine$(1)
                 idereturn$ = idecompiledline$
                 idecompiledline = 1
                 EXIT FUNCTION
@@ -1476,7 +1498,7 @@ FUNCTION ide2 (ignore)
         'Hover/click (QuickNav, "Find" field, version number, line number)
         updateHover = _FALSE
         IF QuickNavTotal > 0 THEN
-            DO UNTIL QuickNavHistory(QuickNavTotal).idecy <= iden
+            DO UNTIL QuickNavHistory(QuickNavTotal).ideFile <> ideCurrentFile OR QuickNavHistory(QuickNavTotal).idecy <= iden
                 'make sure that the line number in history still exists
                 QuickNavTotal = QuickNavTotal - 1
                 IF QuickNavTotal = 0 THEN EXIT DO
@@ -1490,6 +1512,9 @@ FUNCTION ide2 (ignore)
                         QuickNavHover = _TRUE
                         COLOR 15, 3
                         popup$ = " " + CHR$(17) + " back to line " + _TOSTR$(QuickNavHistory(QuickNavTotal).idecy) + " "
+                        IF QuickNavHistory(QuickNavTotal).ideFile <> ideCurrentFile THEN
+                            popup$ = popup$ + "of " + IdeFileName$(QuickNavHistory(QuickNavTotal).ideFile) + " "
+                        END IF
                         _PRINTSTRING (4, 2), popup$
 
                         'shadow
@@ -1501,12 +1526,8 @@ FUNCTION ide2 (ignore)
                     END IF
 
                     IF mCLICK THEN
-                        ideselect = 0
-                        idecy = QuickNavHistory(QuickNavTotal).idecy
-                        idecx = QuickNavHistory(QuickNavTotal).idecx
-                        idesx = QuickNavHistory(QuickNavTotal).idesx
+                        IdeNavigateBack
                         idecentercurrentline
-                        QuickNavTotal = QuickNavTotal - 1
                         GOTO ideloop
                     END IF
                 ELSE
@@ -1637,14 +1658,14 @@ FUNCTION ide2 (ignore)
             'continue compilation?
             IF idecompiling THEN
                 IF sendnextline THEN
-                    IF idecompiledline < iden THEN
+                    IF idecompiledline < IdeMainLines& THEN
                         idecompiledline = idecompiledline + 1
                         ide2 = 4
                         IF passback THEN
                             idecompiledline$ = passback$
                             idereturn$ = idecompiledline$
                         ELSE
-                            idecompiledline$ = idegetline(idecompiledline)
+                            idecompiledline$ = IdeMainLine$(idecompiledline)
                             idereturn$ = idecompiledline$
                         END IF
                         EXIT FUNCTION
@@ -1690,10 +1711,7 @@ FUNCTION ide2 (ignore)
                             GOTO specialchar
                         CASE 2
                             '2- Link to the line that has a compiler error:
-                            idecx = 1
-                            AddQuickNavHistory
-                            idecy = idefocusline
-                            ideselect = 0
+                            IdeGoToError
                             GOTO specialchar
                         CASE 3
                             '3- Link to the output folder when "Output EXE to source #folder" is checked:
@@ -1803,6 +1821,7 @@ FUNCTION ide2 (ignore)
                 clearStatusWindow 0
 
                 '=== BEGIN: checking external dependencies ===
+                IdeRefreshFiles _TRUE
                 IF statusarealink <> 2 THEN
                     '-----
                     edLD = _TRUE: edCHG = _FALSE
@@ -1821,7 +1840,8 @@ FUNCTION ide2 (ignore)
                     '-----
                     WHILE NOT EndOfBuf%(ExtDepBuf)
                         edDAT$ = ReadBufLine$(ExtDepBuf): edID$ = LEFT$(edDAT$, 5)
-                        edMD5$ = _MD5$(_READFILE$(MID$(edDAT$, 7)))
+                        IF edID$ = "INCL:" THEN edMD5$ = IdeIncludeText$(MID$(edDAT$, 7)) ELSE edMD5$ = _READFILE$(MID$(edDAT$, 7))
+                        edMD5$ = _MD5$(edMD5$)
                         IF edLD THEN
                             IF edMD5$ <> ReadBufLine$(ExtDepBuf) THEN
                                 'changed declare library or include files require a recompile
@@ -1842,7 +1862,7 @@ FUNCTION ide2 (ignore)
                     IF failed = 1 AND errininc = 0 THEN GOTO specialchar
                     edReCompile:
                     ideautorun = 0: startPausedPending = 1
-                    idechangemade = 1: statusarealink = 0
+                    IdeRecheck: statusarealink = 0
                     GOTO ideloop
                 END IF
                 '=== END: checking external dependencies ===
@@ -3157,63 +3177,9 @@ FUNCTION ide2 (ignore)
                     IF idecy > iden THEN
                         GOTO regularTextBox_click
                     ELSEIF ActiveINCLUDELink > 0 THEN
-                        'Double-click on an $INCLUDE statement launches that file in
-                        'a separate instance of QB64-PE:
-                        p$ = idepath$ + pathsep$
-                        f$ = p$ + ActiveINCLUDELinkFile
-                        IF _FILEEXISTS(f$) = 0 THEN f$ = ActiveINCLUDELinkFile
-                        IF _FILEEXISTS(f$) THEN
-                            tempInclude1$ = _READFILE$(f$)
-
-                            SCREEN , , 3, 0
-                            clearStatusWindow 0
-                            COLOR 15, 1
-                            _PRINTSTRING (2, idewy - 3), "Editing $INCLUDE file..."
-                            dummy = DarkenFGBG(1)
-                            PCOPY 3, 0
-
-                            _DELAY .2
-                            p$ = QuotedFilename$(COMMAND$(0)) + " " + QuotedFilename$(f$)
-                            IF errorLineInInclude > 0 AND idefocusline = idecy THEN
-                                p$ = p$ + " -l:" + _TOSTR$(errorLineInInclude)
-                            ELSEIF warningInIncludeLine > 0 AND warningInInclude = idecy THEN
-                                p$ = p$ + " -l:" + _TOSTR$(warningInIncludeLine)
-                            END IF
-                            SHELL p$
-
-                            tempInclude2$ = _READFILE$(f$)
-
-                            dummy = DarkenFGBG(0)
-                            clearStatusWindow 0
-
-                            IF tempInclude1$ = tempInclude2$ THEN
-                                IF idecompiling = 1 THEN
-                                    _PRINTSTRING (2, idewy - 3), STRING$(3, 250) '"..."
-                                    menu$(1, FileMenuExportAs) = "~#Export As...  " + CHR$(16)
-                                ELSE
-                                    _PRINTSTRING (2, idewy - 3), "OK" 'report OK status
-                                    menu$(1, FileMenuExportAs) = "#Export As...  " + CHR$(16)
-                                    statusarealink = 0
-                                    IF totalWarnings > 0 THEN
-                                        COLOR 11, 1
-                                        msg$ = " (" + _TOSTR$(totalWarnings) + " warning"
-                                        IF totalWarnings > 1 THEN msg$ = msg$ + "s"
-                                        msg$ = msg$ + ShortcutLabel$(" - click here or Ctrl+W to view)")
-                                        _PRINTSTRING (4, idewy - 3), msg$
-                                        statusarealink = 4
-                                    END IF
-                                    IF waitingForVarList THEN GOSUB showVarListReady
-                                END IF
-                            ELSE
-                                idechangemade = 1
-                                startPausedPending = 0
-                            END IF
-
-                            PCOPY 3, 0
-
-                            tempInclude1$ = ""
-                            tempInclude2$ = ""
-                        END IF
+                        'Double-click on an $INCLUDE statement shows that file instead of this one
+                        IdeFollowInclude
+                        GOTO specialchar
                     ELSE
                         a$ = idegetline$(idecy)
                         IF LEN(a$) = 0 THEN GOTO regularTextBox_click
@@ -3491,11 +3457,8 @@ FUNCTION ide2 (ignore)
         END IF
 
         IF KCONTROL AND UCASE$(K$) = "G" THEN 'goto line
-            IF KSHIFT AND idefocusline > 0 THEN
-                idecx = 1
-                AddQuickNavHistory
-                idecy = idefocusline
-                ideselect = 0
+            IF KSHIFT AND (idefocusline > 0 OR statusarealink = 2) THEN
+                IdeGoToError
             ELSE
                 idegotobox
                 PCOPY 3, 0: SCREEN , , 3, 0
@@ -3543,6 +3506,12 @@ FUNCTION ide2 (ignore)
             GOTO ctrlDuplicateLine
         END IF
 
+        IF KCONTROL AND UCASE$(K$) = "E" THEN 'open the $INCLUDE file on this line, or go back
+            followInclude:
+            IdeFollowInclude
+            GOTO specialchar
+        END IF
+
         IF KCONTROL AND UCASE$(K$) = "S" THEN 'File -> #Save
             GOTO ctrlSave
         END IF
@@ -3550,12 +3519,7 @@ FUNCTION ide2 (ignore)
         IF K$ = CHR$(0) + CHR$(60) THEN 'F2
             IF KCONTROL THEN
                 IF QuickNavTotal > 0 THEN
-                    ideselect = 0
-                    idecy = QuickNavHistory(QuickNavTotal).idecy
-                    idecx = QuickNavHistory(QuickNavTotal).idecx
-                    idesy = QuickNavHistory(QuickNavTotal).idesy
-                    idesx = QuickNavHistory(QuickNavTotal).idesx
-                    QuickNavTotal = QuickNavTotal - 1
+                    IdeNavigateBack
                     GOTO ideloop
                 END IF
             ELSE
@@ -4661,6 +4625,7 @@ FUNCTION ide2 (ignore)
     END SELECT
 
     IdeMakeEditMenu
+    IdeListFiles
 
     IF totalWarnings = 0 THEN
         menu$(ViewMenuID, ViewMenuCompilerWarnings) = "~Compiler #Warnings...  Ctrl+W"
@@ -5800,6 +5765,18 @@ FUNCTION ide2 (ignore)
                 GOTO ideloop
             END IF
 
+            IF menu$(m, s) = "$#Include File  Ctrl+E" THEN
+                PCOPY 3, 0: SCREEN , , 3, 0
+                GOTO followInclude
+            END IF
+
+            IF m = ViewMenuID AND s >= ViewMenuFirstFile THEN 'one of the open files
+                PCOPY 3, 0: SCREEN , , 3, 0
+                AddQuickNavHistory
+                IdeShowFile s - ViewMenuFirstFile
+                GOTO ideloop
+            END IF
+
             IF menu$(m, s) = "#SUBs...  F2" OR menu$(m, s) = "SUBs...  F2" THEN
                 IF IdeDebugMode = 2 THEN
                     IdeDebugMode = 14
@@ -6393,10 +6370,7 @@ FUNCTION ide2 (ignore)
                         END IF
                         result = idemessagebox("Toggle Breakpoint", "Insert $DEBUG metacommand?", "#Yes;#No;#Don't show this again")
                         IF result = 1 THEN
-                            ideselect = 0
-                            ideinsline 1, SCase$("$Debug")
-                            idecy = idecy + 1
-                            idechangemade = 1
+                            IdeAddDebugCommand
                             IdeBreakpoints(idecy) = NOT IdeBreakpoints(idecy)
                         ELSEIF result = 3 THEN
                             result = idemessagebox("Debug", "You can reenable the 'Auto-add $Debug Metacommand' feature\nin the Debug menu.", "#OK")
@@ -6419,7 +6393,7 @@ FUNCTION ide2 (ignore)
                 ELSE
                     PCOPY 3, 0: SCREEN , , 3, 0
                     clearAllBreakpoints:
-                    REDIM IdeBreakpoints(iden) AS _BYTE
+                    IdeClearMarks _FALSE
                     GOTO ideloop
                 END IF
             END IF
@@ -6444,10 +6418,7 @@ FUNCTION ide2 (ignore)
                         END IF
                         result = idemessagebox("Toggle Skip Line", "Insert $DEBUG metacommand?", "#Yes;#No;#Don't show this again")
                         IF result = 1 THEN
-                            ideselect = 0
-                            ideinsline 1, SCase$("$Debug")
-                            idecy = idecy + 1
-                            idechangemade = 1
+                            IdeAddDebugCommand
                             IdeSkipLines(idecy) = NOT IdeSkipLines(idecy)
                         ELSEIF result = 3 THEN
                             result = idemessagebox("Debug", "You can reenable the 'Auto-add $Debug Metacommand' feature\nin the Debug menu.", "#OK")
@@ -6470,7 +6441,7 @@ FUNCTION ide2 (ignore)
                 ELSE
                     PCOPY 3, 0: SCREEN , , 3, 0
                     unskipAllLines:
-                    REDIM IdeSkipLines(iden) AS _BYTE
+                    IdeClearMarks _TRUE
                     GOTO ideloop
                 END IF
             END IF
@@ -6497,6 +6468,10 @@ FUNCTION ide2 (ignore)
             IF menu$(m, s) = "E#xit" THEN
                 PCOPY 2, 0
                 quickexit:
+                IF NOT IdeSaveIncludes%% THEN
+                    IF ideerror > 1 THEN GOTO IDEerrorMessage
+                    GOTO ideloop
+                END IF
                 IF ideunsaved THEN
                     r$ = idesavenow
                     PCOPY 3, 0: SCREEN , , 3, 0
@@ -6520,12 +6495,17 @@ FUNCTION ide2 (ignore)
                     END IF
                 END IF
                 IF _FILEEXISTS(AutosaveFile$) THEN KILL AutosaveFile$ 'remove flag file
+                IdeDropIncludes
                 SYSTEM
             END IF
 
             IF menu$(m, s) = "#New  Ctrl+N" THEN
                 PCOPY 2, 0
                 ctrlNew:
+                IF NOT IdeSaveIncludes%% THEN
+                    IF ideerror > 1 THEN GOTO IDEerrorMessage
+                    GOTO ideloop
+                END IF
                 IF ideunsaved THEN
                     r$ = idesavenow
                     PCOPY 3, 0: SCREEN , , 3, 0
@@ -6549,6 +6529,7 @@ FUNCTION ide2 (ignore)
                     END IF
                 END IF
                 PCOPY 3, 0: SCREEN , , 3, 0
+                IdeDropIncludes
                 GOSUB redrawItAll
                 ideunsaved = -1
                 'new blank text field
@@ -6642,6 +6623,10 @@ FUNCTION ide2 (ignore)
                 directopen:
                 PCOPY 2, 0
                 ctrlOpen:
+                IF NOT IdeSaveIncludes%% THEN
+                    IF ideerror > 1 THEN GOTO IDEerrorMessage
+                    GOTO ideloop
+                END IF
                 IF ideunsaved THEN
                     r$ = idesavenow
                     PCOPY 3, 0: SCREEN , , 3, 0
@@ -6672,6 +6657,7 @@ FUNCTION ide2 (ignore)
                 PCOPY 3, 0: SCREEN , , 3, 0
                 IF ideerror > 1 GOTO IDEerrorMessage
                 IF r$ <> "C" THEN
+                    IdeDropIncludes
                     IF ideprogname$ = "beforefirstline.bi" OR ideprogname$ = "afterlastline.bm" THEN ForceOptExpl = -2 ELSE ForceOptExpl = _FALSE
                     ideFirstCompileFromDisk = -1: ideunsaved = -1: idechangemade = 1: idelayoutallow = 2: ideundobase = 0: QuickNavTotal = 0: ModifyCOMMAND$ = "": idefocusline = 0: startPausedPending = 0
                 END IF
@@ -6696,6 +6682,13 @@ FUNCTION ide2 (ignore)
             IF menu$(m, s) = "#Save  Ctrl+S" THEN
                 PCOPY 2, 0
                 ctrlSave:
+                IF ideCurrentFile THEN
+                    IdeRefreshFile ideCurrentFile, _TRUE
+                    idesave ideFiles(ideCurrentFile).path
+                    PCOPY 3, 0: SCREEN , , 3, 0
+                    IF ideerror > 1 GOTO IDEerrorMessage
+                    GOTO ideloop
+                END IF
                 IF ideprogname$ = "" THEN
                     ProposedTitle$ = FindProposedTitle$
                     IF ProposedTitle$ = "" THEN ProposedTitle$ = "untitled" + tempfolderindexstr$
@@ -6715,6 +6708,7 @@ FUNCTION ide2 (ignore)
 
             IF menu$(m, s) = "Save #As..." THEN
                 PCOPY 2, 0
+                IdeShowFile 0 'only the program can have a new name
                 IF ideprogname$ = "" THEN
                     ProposedTitle$ = FindProposedTitle$
                     IF ProposedTitle$ = "" THEN ProposedTitle$ = "untitled" + tempfolderindexstr$
@@ -6968,8 +6962,8 @@ SUB UpdateTitleOfMainWindow
     sfname$ = FindCurrentSF$(idecy)
     cleanSubName sfname$
     COLOR 7, 1: _PRINTSTRING (2, 2), STRING$(idewx - 2, CHR$(196))
-    IF LEN(ideprogname) THEN a$ = ideprogname ELSE a$ = "Untitled" + tempfolderindexstr$
-    a$ = " " + a$
+    a$ = " " + IdeFileName$(0)
+    IF ideCurrentFile THEN a$ = a$ + " > " + IdeFileName$(ideCurrentFile)
     IF ideunsaved THEN a$ = a$ + "*"
     IF LEN(sfname$) > 0 THEN a$ = a$ + ":" + sfname$
     a$ = a$ + " "
@@ -7045,6 +7039,9 @@ SUB DebugMode
             debuggeepid = 0
             nextStatement& = -1
             debugstatementy1 = 0
+            debugNumber = 0: debugFileLine = 0
+            debugFileBefore = ideCurrentFile
+            idefocusline = 0
             pausedByError = _FALSE
             errorText$ = ""
 
@@ -7196,17 +7193,11 @@ SUB DebugMode
     GOSUB SendCommand
     cmd$ = "hwnd:" + _MK$(_OFFSET, _WINDOWHANDLE)
     GOSUB SendCommand
-    cmd$ = "line count:" + MKL$(iden)
+    cmd$ = "line count:" + MKL$(IdeDebugLineCount&)
     GOSUB SendCommand
 
-    breakpointCount = 0
-    breakpointList$ = ""
-    FOR i = 1 TO UBOUND(IdeBreakpoints)
-        IF IdeBreakpoints(i) THEN
-            breakpointCount = breakpointCount + 1
-            breakpointList$ = breakpointList$ + MKL$(i)
-        END IF
-    NEXT
+    breakpointList$ = IdeAllMarks$(_FALSE)
+    breakpointCount = LEN(breakpointList$) \ 4
     IF breakpointCount THEN
         cmd$ = "breakpoint count:" + MKL$(breakpointCount)
         GOSUB SendCommand
@@ -7214,14 +7205,8 @@ SUB DebugMode
         GOSUB SendCommand
     END IF
 
-    skipCount = 0
-    skipList$ = ""
-    FOR i = 1 TO UBOUND(IdeSkipLines)
-        IF IdeSkipLines(i) THEN
-            skipCount = skipCount + 1
-            skipList$ = skipList$ + MKL$(i)
-        END IF
-    NEXT
+    skipList$ = IdeAllMarks$(_TRUE)
+    skipCount = LEN(skipList$) \ 4
     IF skipCount THEN
         cmd$ = "skip count:" + MKL$(skipCount)
         GOSUB SendCommand
@@ -7583,11 +7568,11 @@ SUB DebugMode
                             IF _KEYDOWN(100304) OR _KEYDOWN(100303) THEN
                                 IF IdeSkipLines(idecytemp) = -1 THEN
                                     IdeSkipLines(idecytemp) = 0
-                                    cmd$ = "clear skip line:" + MKL$(idecytemp)
+                                    cmd$ = "clear skip line:"
                                 ELSE
                                     IdeSkipLines(idecytemp) = -1
                                     IdeBreakpoints(idecytemp) = 0
-                                    cmd$ = "set skip line:" + MKL$(idecytemp)
+                                    cmd$ = "set skip line:"
                                 END IF
                             ELSE
                                 IF IdeBreakpoints(idecytemp) THEN
@@ -7598,9 +7583,9 @@ SUB DebugMode
                                     IdeSkipLines(idecytemp) = 0
                                     cmd$ = "set breakpoint:"
                                 END IF
-                                cmd$ = cmd$ + MKL$(idecytemp)
                             END IF
-                            GOSUB SendCommand
+                            changedLine& = idecytemp
+                            GOSUB SendLineCommand
                             GOSUB UpdateDisplay
                         END IF
                     END IF
@@ -7731,6 +7716,12 @@ SUB DebugMode
                 WHILE _MOUSEINPUT: WEND
             CASE 102, 70 'f, F
                 IF CtrlOrCmdDown THEN GOTO findjmp
+            CASE 101, 69 'e, E
+                IF CtrlOrCmdDown THEN
+                    IdeFollowInclude
+                    PCOPY 3, 0: SCREEN , , 3, 0
+                    GOSUB UpdateDisplay
+                END IF
             CASE 15616 'F3
                 IF CtrlOrCmdDown THEN GOTO findjmp
                 IF idefindtext <> "" THEN
@@ -7988,7 +7979,7 @@ SUB DebugMode
                 F5:
                 requestContinue:
                 PauseMode = _FALSE
-                debugnextline = 0
+                debugnextline = 0: debugFileLine = 0
                 cmd$ = "run"
                 GOSUB SendCommand
                 clearStatusWindow 1
@@ -8000,7 +7991,7 @@ SUB DebugMode
                 F6:
                 requestStepOut:
                 IF PauseMode THEN
-                    IF LEN(currentSub$) > 0 THEN
+                    IF LEN(currentSub$) > 0 OR debugFileNumber > 0 THEN
                         PauseMode = _FALSE
                         cmd$ = "step out"
                         GOSUB SendCommand
@@ -8010,7 +8001,7 @@ SUB DebugMode
                         GOSUB UpdateDisplay
                     ELSE
                         clearStatusWindow 0
-                        setStatusMessage 1, "Not inside a sub/function.", 4
+                        setStatusMessage 1, "Not inside a sub/function or $INCLUDE file.", 4
                         GOSUB UpdateDisplay
                     END IF
                 END IF
@@ -8064,20 +8055,20 @@ SUB DebugMode
                     ELSE
                         cmd$ = "clear breakpoint:"
                     END IF
-                    cmd$ = cmd$ + MKL$(idecy)
-                    GOSUB SendCommand
+                    changedLine& = idecy
+                    GOSUB SendLineCommand
                     GOSUB UpdateDisplay
                 END IF
             CASE 17408 'F10
                 F10:
                 IF CtrlOrCmdDown THEN
                     requestUnskipAllLines:
-                    REDIM IdeSkipLines(iden) AS _BYTE
+                    IdeClearMarks _TRUE
                     cmd$ = "clear all skips"
                     GOSUB SendCommand
                 ELSE
                     requestClearBreakpoints:
-                    REDIM IdeBreakpoints(iden) AS _BYTE
+                    IdeClearMarks _FALSE
                     cmd$ = "clear all breakpoints"
                     GOSUB SendCommand
                 END IF
@@ -8107,7 +8098,7 @@ SUB DebugMode
 
                     IF cmd$ = "call stack" THEN
                         'display call stack
-                        callstacklist$ = value$
+                        IdeReadCallStack value$
                         ShowCallStack:
                         clearStatusWindow 0
                         setStatusMessage 1, "Paused.", 2
@@ -8134,10 +8125,10 @@ SUB DebugMode
                         PCOPY 3, 0: SCREEN , , 3, 0
                         WHILE _MOUSEINPUT: WEND
                         requestRunToThisLine:
-                        IF result > 0 AND result <= iden THEN
+                        IF result > 0 AND result <= iden AND LEN(IdeDebugNumbers$(result)) > 0 THEN
                             PauseMode = _FALSE
-                            debugnextline = 0
-                            cmd$ = "run to line:" + MKL$(result)
+                            debugnextline = 0: debugFileLine = 0
+                            cmd$ = "run to line:" + MKL$(IdeDebugNumber&(result))
                             GOSUB SendCommand
                             clearStatusWindow 1
                             setStatusMessage 1, "Running...", 10
@@ -8152,8 +8143,8 @@ SUB DebugMode
                         IF pausedByError THEN
                             clearStatusWindow 1
                             setStatusMessage 1, "Can't set the next line after an error.", 4
-                        ELSEIF result > 0 AND result <= iden THEN
-                            cmd$ = "set next line:" + MKL$(result)
+                        ELSEIF result > 0 AND result <= iden AND LEN(IdeDebugNumbers$(result)) > 0 THEN
+                            cmd$ = "set next line:" + MKL$(IdeDebugNumber&(result))
                             GOSUB SendCommand
                         END IF
                     END IF
@@ -8168,8 +8159,8 @@ SUB DebugMode
                         IdeSkipLines(result) = NOT IdeSkipLines(result)
                         cmd$ = "set skip line:"
                         IF IdeSkipLines(result) = 0 THEN cmd$ = "clear skip line:"
-                        cmd$ = cmd$ + MKL$(result)
-                        GOSUB SendCommand
+                        changedLine& = result
+                        GOSUB SendLineCommand
                         GOSUB UpdateDisplay
                     END IF
                 END IF
@@ -8216,7 +8207,7 @@ SUB DebugMode
                 END IF
                 PCOPY 3, 0: SCREEN , , 3, 0
                 WHILE _MOUSEINPUT: WEND
-                l = CVL(value$)
+                l = IdeShowDebugLine&(CVL(value$))
                 idecy = l
                 ideselect = 0
                 debugnextline = l
@@ -8231,7 +8222,7 @@ SUB DebugMode
                 idecentercurrentline
                 clearStatusWindow 1
                 IF cmd$ = "breakpoint" THEN
-                    setStatusMessage 1, "Breakpoint reached on line" + STR$(l), 2
+                    setStatusMessage 1, "Breakpoint reached on line" + STR$(l) + IdeOfFile$, 2
                 ELSEIF cmd$ = "watchpoint" THEN
                     setStatusMessage 1, "Watchpoint condition met (" + temp$ + ")", 2
                 ELSE
@@ -8338,14 +8329,14 @@ SUB DebugMode
                 _KEYCLEAR
                 EXIT SUB
             CASE "error"
-                l = CVL(value$)
+                l = IdeShowDebugLine&(CVL(value$))
                 idecy = l
                 ideselect = 0
                 idefocusline = l
                 GOSUB UpdateDisplay
                 clearStatusWindow 1
                 COLOR , 4
-                setStatusMessage 1, "Error occurred on line" + STR$(l) + _IIF(LEN(errorText$), ": " + errorText$, ""), 15
+                setStatusMessage 1, "Error occurred on line" + STR$(l) + IdeOfFile$ + _IIF(LEN(errorText$), ": " + errorText$, ""), 15
                 errorText$ = ""
                 BypassRequestCallStack = _TRUE
                 pausedByError = _TRUE
@@ -8357,7 +8348,7 @@ SUB DebugMode
                 errorText$ = value$
             CASE "enter input"
                 EnteredInput = _TRUE
-                l = CVL(value$)
+                l = IdeShowDebugLine&(CVL(value$))
                 idecy = l
                 debugnextline = l
                 debugstatementy1 = 0
@@ -8390,7 +8381,7 @@ SUB DebugMode
 
                     IF cmd$ = "call stack" THEN
                         'store call stack
-                        callstacklist$ = value$
+                        IdeReadCallStack value$
                     END IF
                 ELSE
                     callstacklist$ = ""
@@ -8434,6 +8425,16 @@ SUB DebugMode
             EXIT SUB
         END IF
     END IF
+    RETURN
+
+    SendLineCommand:
+    'an $INCLUDE file can be in the program more than once
+    lineCommand$ = cmd$
+    lineNumbers$ = IdeDebugNumbers$(changedLine&)
+    FOR i = 1 TO LEN(lineNumbers$) STEP 4
+        cmd$ = lineCommand$ + MID$(lineNumbers$, i, 4)
+        GOSUB SendCommand
+    NEXT
     RETURN
 
     SendCommand:
@@ -8835,7 +8836,7 @@ FUNCTION idevariablewatchbox$ (currentScope$, filter$, selectVar, returnAction)
 
     'calculate longest module name, longest var name, longest type name
     FOR x = 1 TO totalVariablesCreated
-        IF usedVariableList(x).includedLine THEN _CONTINUE 'don't deal with variables in $INCLUDEs
+        IF usedVariableList(x).isInternal THEN _CONTINUE 'don't deal with variables that aren't the user's
         IF LEN(usedVariableList(x).subfunc) > maxModuleNameLen THEN
             maxModuleNameLen = LEN(usedVariableList(x).subfunc)
         END IF
@@ -8847,7 +8848,7 @@ FUNCTION idevariablewatchbox$ (currentScope$, filter$, selectVar, returnAction)
     firstRun = _TRUE
     GOSUB buildList
     firstRun = _FALSE
-    dialogHeight = (totalMainVariablesCreated) + 7
+    dialogHeight = (totalUserVariablesCreated) + 7
     listBuilt:
     IF selectVar = -1 THEN GOTO generateVariableWatchList
 
@@ -9436,7 +9437,7 @@ FUNCTION idevariablewatchbox$ (currentScope$, filter$, selectVar, returnAction)
                     PCOPY 1, 0
                 END IF
 
-                IF usedVariableList(y).includedLine THEN _CONTINUE 'don't deal with variables in $INCLUDEs
+                IF usedVariableList(y).isInternal THEN _CONTINUE 'don't deal with variables that aren't the user's
 
                 totalSelectedVariables = totalSelectedVariables + 1
                 backupVariableWatchList$ = backupVariableWatchList$ + MKL$(-1)
@@ -9857,7 +9858,7 @@ FUNCTION idevariablewatchbox$ (currentScope$, filter$, selectVar, returnAction)
     END IF
 
     FOR x = 1 TO totalVariablesCreated
-        IF usedVariableList(x).includedLine THEN _CONTINUE 'don't add variables in $INCLUDEs
+        IF usedVariableList(x).isInternal THEN _CONTINUE 'don't add variables that aren't the user's
 
         IF LEN(searchTerm$) THEN
             thisScope$ = usedVariableList(x).subfunc
@@ -9887,7 +9888,7 @@ FUNCTION idevariablewatchbox$ (currentScope$, filter$, selectVar, returnAction)
     buildList:
     maxVarLen = LEN("Variable")
     FOR x = 1 TO totalVariablesCreated
-        IF usedVariableList(x).includedLine THEN _CONTINUE 'don't deal with variables in $INCLUDEs
+        IF usedVariableList(x).isInternal THEN _CONTINUE 'don't deal with variables that aren't the user's
         thisLen = LEN(usedVariableList(x).name) + 3 'extra room for the eventual bullet
         IF LEN(usedVariableList(x).watchRange) > 0 THEN
             thisLen = thisLen + LEN(usedVariableList(x).watchRange)
@@ -9920,7 +9921,7 @@ FUNCTION idevariablewatchbox$ (currentScope$, filter$, selectVar, returnAction)
             PCOPY 1, 0
         END IF
 
-        IF usedVariableList(x).includedLine THEN _CONTINUE 'don't add variables in $INCLUDEs
+        IF usedVariableList(x).isInternal THEN _CONTINUE 'don't add variables that aren't the user's
 
         IF LEN(searchTerm$) THEN
             thisScope$ = usedVariableList(x).subfunc
@@ -10849,8 +10850,7 @@ FUNCTION idecallstackbox
             setIDEcy:
             y = ABS(o(1).sel)
             IF y >= 1 AND y <= callStackLength THEN
-                temp$ = idetxt(o(1).stx)
-                idegotobox_LastLineNum = VAL(MID$(temp$, _INSTRREV(temp$, " ") + 1))
+                idegotobox_LastLineNum = IdeGoToDebugLine&(CVL(MID$(callStackNumbers$, y * 4 - 3, 4)))
                 idecy = idegotobox_LastLineNum
                 idecentercurrentline
                 ideselect = 0
@@ -13054,6 +13054,7 @@ SUB idesave (f$)
     CLOSE #151
     IdeSaveBookmarks f$
     ideunsaved = 0
+    IF ideCurrentFile THEN ideFiles(ideCurrentFile).diskHash = _MD5$(_READFILE$(f$))
 END SUB
 
 FUNCTION idesavenow$
@@ -13124,7 +13125,7 @@ SUB ideshowtext
                         REDIM _PRESERVE InvalidLine(UBOUND(InvalidLine) + 1000) AS _BYTE
                     LOOP
 
-                    IF InvalidLine(y) <> 0 THEN _CONTINUE
+                    IF ideCurrentFile = 0 _ANDALSO InvalidLine(y) <> 0 THEN _CONTINUE
                     a$ = _TRIM$(idegetline(y))
                     sf = IdeProcedureHeader&(a$, nca$)
                     IF sf THEN
@@ -13394,14 +13395,9 @@ SUB ideshowtext
 
                     FindInclude = _INSTRREV(a2$, "$INCLUDE")
                     IF FindInclude > 0 THEN
-                        link_idecx = LEN(a$)
-                        FindApostrophe1 = INSTR(FindInclude + 8, a2$, "'")
-                        FindApostrophe2 = INSTR(FindApostrophe1 + 1, a2$, "'")
-                        ActiveINCLUDELinkFile = MID$(a$, FindApostrophe1 + 1, FindApostrophe2 - FindApostrophe1 - 1)
-                        p$ = idepath$ + pathsep$
-                        f$ = p$ + ActiveINCLUDELinkFile
-                        IF _FILEEXISTS(f$) OR _FILEEXISTS(ActiveINCLUDELinkFile) THEN
-                            a$ = a$ + " --> Double-click to open": ActiveINCLUDELink = idecy
+                        IF LEN(IdeIncludeOnLine$(idecy)) THEN
+                            link_idecx = LEN(a$)
+                            a$ = a$ + ShortcutLabel$(" --> Double-click or Ctrl+E to open"): ActiveINCLUDELink = idecy
                         END IF
                     END IF
                 END IF 'l = idecy
@@ -13466,7 +13462,7 @@ SUB ideshowtext
 
                 COLOR 13
 
-                IF l > iden _ORELSE InvalidLine(l) THEN COLOR 7: GOTO SkipSyntaxHighlighter
+                IF l > iden _ORELSE (ideCurrentFile = 0 _ANDALSO InvalidLine(l)) THEN COLOR 7: GOTO SkipSyntaxHighlighter
 
                 IF (LEN(oldChar$) > 0 OR m = 1) AND inquote = 0 AND isKeyword = 0 THEN
                     IF INSTR(initialNum.char$, thisChar$) > 0 AND oldChar$ <> ")" AND (INSTR(char.sep$, oldChar$) > 0 OR oldChar$ = "?") THEN
@@ -13834,8 +13830,7 @@ FUNCTION idesubs$
 
     '-------- init --------
 
-    l$ = ideprogname$
-    IF l$ = "" THEN l$ = "Untitled" + tempfolderindexstr$
+    l$ = IdeFileName$(ideCurrentFile)
 
     IF idewx < 100 THEN
         moduleNameLenLimit = 20
@@ -14015,8 +14010,7 @@ FUNCTION idesubs$
         lSized$ = lSized$ + "  " + linesHeader$ + "  Type  Arguments" + sep
         lSortedSized$ = lSortedSized$ + "  " + linesHeader$ + "  Type  Arguments"
     ELSE
-        l$ = ideprogname$
-        IF l$ = "" THEN l$ = "Untitled" + tempfolderindexstr$
+        l$ = IdeFileName$(ideCurrentFile)
         lSized$ = l$
     END IF
 
@@ -14519,8 +14513,8 @@ SUB ideQBJSBuildBox
             IF INSTR(_OS$, "WIN") THEN LineEnding$ = CHR$(13) + CHR$(10) ELSE LineEnding$ = CHR$(10)
             peInclude$ = "'$Include: 'lib/compatibility/qb64pe.bi'" + LineEnding$
             PUT #150, , peInclude$
-            FOR i = 1 TO iden
-                outfile$ = idegetline(i) + LineEnding$
+            FOR i = 1 TO IdeMainLines&
+                outfile$ = IdeMainLine$(i) + LineEnding$
                 PUT #150, , outfile$
             NEXT
             CLOSE #150
@@ -15016,14 +15010,14 @@ FUNCTION idewarningbox
         IF K$ = CHR$(13) OR (focus = 2 AND info <> 0) OR (info = 1 AND focus = 1) THEN
             y = ABS(o(1).sel)
             IF y >= 1 AND y <= warningListItems AND warningLines(y) > 0 THEN
-                idegotobox_LastLineNum = warningLines(y)
                 AddQuickNavHistory
+                IF LEN(warningIncPaths(y)) THEN
+                    IF IdeOpenInclude%%(warningIncPaths(y), warningIncLines(y)) THEN EXIT FUNCTION
+                END IF
+                IdeShowFile 0
+                idegotobox_LastLineNum = warningLines(y)
                 idecy = idegotobox_LastLineNum
                 idecentercurrentline
-                IF warningIncLines(y) > 0 THEN
-                    warningInInclude = idecy
-                    warningInIncludeLine = warningIncLines(y)
-                END IF
                 ideselect = 0
                 EXIT FUNCTION
             END IF
@@ -16339,8 +16333,7 @@ FUNCTION ideLimitsBox
             v% = VAL(idetxt(o(mbsBox).txt))
             IF idebackupsize <> v% THEN
                 IF idebackupsize > v% THEN
-                    _WRITEFILE UndoFile$, ""
-                    ideundobase = 0: ideundopos = 0
+                    IdeResetUndo
                 END IF
                 idebackupsize = v%: optChg% = _TRUE
             END IF
@@ -20918,7 +20911,7 @@ END FUNCTION
 SUB AddQuickNavHistory
 
     IF QuickNavTotal > 0 THEN
-        IF QuickNavHistory(QuickNavTotal).idecy = idecy THEN EXIT SUB
+        IF QuickNavHistory(QuickNavTotal).idecy = idecy AND QuickNavHistory(QuickNavTotal).ideFile = ideCurrentFile THEN EXIT SUB
     END IF
 
     QuickNavTotal = QuickNavTotal + 1
@@ -20928,6 +20921,7 @@ SUB AddQuickNavHistory
     QuickNavHistory(QuickNavTotal).idecx = idecx
     QuickNavHistory(QuickNavTotal).idesy = idesy
     QuickNavHistory(QuickNavTotal).idesx = idesx
+    QuickNavHistory(QuickNavTotal).ideFile = ideCurrentFile
 END SUB
 
 SUB UpdateIdeInfo
@@ -21577,4 +21571,5 @@ END FUNCTION
 '$INCLUDE:'wiki\wiki_methods.bas'
 '$INCLUDE:'ide_converters.bas'
 '$INCLUDE:'ide_export.bas'
+'$INCLUDE:'ide_files.bas'
 
