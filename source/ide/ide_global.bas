@@ -38,10 +38,50 @@ DIM SHARED IdeBmkN
 
 TYPE QuickNavType
     AS LONG idesx, idesy, idecx, idecy
+    ideFile AS LONG 'see ideFiles()
 END TYPE
 
 DIM SHARED QuickNavTotal AS LONG
 DIM SHARED QuickNavHistory(0) AS QuickNavType
+
+'The program (number 0) and the $INCLUDE files opened from it, see ide_files.bas.
+'The one on screen is in the usual variables (idet$, idecx...) instead.
+TYPE ideFileType
+    path AS STRING 'only for $INCLUDE files
+    text AS STRING 'these are kept while the file isn't on screen
+    lineCount AS LONG
+    currentLine AS LONG
+    currentOffset AS LONG
+    cursorX AS LONG
+    cursorY AS LONG
+    scrollX AS LONG
+    scrollY AS LONG
+    selecting AS LONG
+    selectX AS LONG
+    selectY AS LONG
+    unsaved AS LONG
+    undoFile AS STRING
+    undoPosition AS LONG
+    undoBase AS LONG
+    bookmarks AS STRING
+    breakpoints AS STRING
+    skipLines AS STRING
+    diskHash AS STRING 'to notice that another program changed the file
+    openedFrom AS LONG 'the file that was on screen
+END TYPE
+REDIM SHARED ideFiles(0 TO 20) AS ideFileType
+DIM SHARED ideFileCount AS LONG 'without the program
+DIM SHARED ideCurrentFile AS LONG 'the one on screen
+DIM SHARED ideErrorFile$ 'the $INCLUDE file with the error, if it isn't in the program
+DIM SHARED ideErrorFileLine AS LONG, ideErrorMainLine AS LONG
+
+
+'where the program is paused, while debugging
+DIM SHARED debugNumber AS LONG 'as the program calls it, see DebugLine&
+DIM SHARED debugFileNumber AS LONG 'the same place in ideFiles(), and the line in it
+DIM SHARED debugFileLine AS LONG
+DIM SHARED debugFileBefore AS LONG 'what was on screen before the session
+DIM SHARED callStackNumbers$ 'the line of each entry of callstacklist$, as MKL$
 
 REDIM SHARED IdeBreakpoints(1) AS _BYTE
 REDIM SHARED IdeSkipLines(1) AS _BYTE
@@ -148,6 +188,8 @@ DIM SHARED idelaunched, idecompiling
 DIM SHARED idecompiledline 'stores the number of the last line sent to the compiler, used only to know which line to send next
 DIM SHARED idecompiledline$ 'stores the last line sent to the compiler
 DIM SHARED idesx, idesy, idecx, idecy, debugnextline
+'where the next statement starts and ends; debugstatementy1 is 0 if that isn't known
+DIM SHARED AS LONG debugstatementx1, debugstatementy1, debugstatementx2, debugstatementy2
 DIM SHARED ideselect, ideselectx1, ideselecty1, idemouseselect, idembmonitor
 DIM SHARED ideCurrentSingleLineSelection AS STRING
 DIM SHARED ideunsaved
@@ -173,7 +215,6 @@ DIM SHARED SubFuncLIST(0) AS STRING
 DIM SHARED ModifyCOMMAND$
 DIM SHARED EnteringRGB AS _BYTE
 DIM SHARED ActiveINCLUDELink AS LONG
-DIM SHARED ActiveINCLUDELinkFile AS STRING
 DIM SHARED HideCurrentLineHighlight AS _BYTE
 DIM SHARED SearchMenuEnableQuickNav AS INTEGER, searchStringFoundOn AS LONG
 DIM SHARED idegotobox_LastLineNum AS LONG, maxLineNumberLength AS LONG
@@ -227,7 +268,7 @@ DIM SHARED OptionsMenuDisableSyntax AS INTEGER, OptionsMenuInlineHints AS INTEGE
 DIM SHARED ViewMenuID AS INTEGER, ViewMenuShowLineNumbersSubMenuID AS INTEGER
 DIM SHARED ViewMenuShowSeparatorID AS INTEGER, ViewMenuShowBGID AS INTEGER
 DIM SHARED FileMenuExportAs AS INTEGER, FileMenuExportAsSubMenuID AS INTEGER
-DIM SHARED ViewMenuCompilerWarnings AS INTEGER
+DIM SHARED ViewMenuCompilerWarnings AS INTEGER, ViewMenuFirstFile AS INTEGER
 DIM SHARED RunMenuID AS INTEGER, RunMenuSaveExeWithSource AS INTEGER
 DIM SHARED GenerateLicenseEnableMenu AS INTEGER
 DIM SHARED OptionsMenuGuiDialogs AS INTEGER, OptionsMenuWriteCppImmediately AS INTEGER

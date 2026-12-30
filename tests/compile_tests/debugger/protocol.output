@@ -1,0 +1,53 @@
+Pause a loop that fits in one line: line number at oneline
+Detach from a running program: disconnected, ran to the end
+Error caught by ON ERROR: breakpoint at afterhandled
+Then: quit:Program ended.
+Error that is not caught: error at unhandled, Illegal function call
+Read a variable after the error: 1234
+Bounds of an array: 2 TO 5, -1 TO 1
+Bounds of an erased array: none
+Set next line after an error: 0, set next line, the program is paused by an error
+Go on after the error: disconnected
+The IDE is gone while the program is paused: ran to the end
+Run to line with a breakpoint on the way: breakpoint at ontheway
+Command split across two packets: line number at target
+Step through the statements of a line: line number, line number, line number, line number, line number after 5 steps
+Step over goes by whole lines: line number at after
+Step past a skipped line: line number at after
+Pause when a value changes: watchpoint, then 1 to 5 watchpoint at changed, then 5 to 6 watchpoint at changedagain
+Without the watchpoint: quit:Program ended.
+Requests that can't be done:
+  Unknown command: 0, make coffee, unknown command
+  Element: 55, get global var, subscript out of range
+  Change an element: 55, set global address, subscript out of range
+  Erased array: 55, get global var, the array isn't dimensioned
+  Another procedure: 55, get local var, the variable isn't in the current procedure
+  Change it there: 55, set local address, the variable isn't in the current procedure
+  Its bounds: 55, get local bounds, the variable isn't in the current procedure
+  No size: 55, get global var, the value has no size
+  Cut short: 55, get global var, incomplete request
+  Without anything: 0, get global var, incomplete request
+  Line: 0, set breakpoint, there is no such line
+  Watchpoint: 0, clear last watchpoint, no watchpoint was hit
+  A good one after them: 0
+Ask a running program: 55, get global var, the program isn't paused
+Name each statement:
+  text = "a:b"
+  IF n = 0 THEN
+  n = 1
+  n = 3
+  SELECT CASE n
+  CASE 1
+  n = 6
+  END SELECT
+  n = 7
+  n =                 8
+  n = 9
+  n = 10
+  DO
+  n = n + 1
+  LOOP UNTIL n > 11
+  DO
+  n = n + 1
+  LOOP UNTIL n > 11
+End: line number

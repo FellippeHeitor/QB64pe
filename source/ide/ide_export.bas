@@ -13,13 +13,14 @@ SUB ExportCodeAs (docFormat$)
     ' from the codeboxes into the IDE, which is usually the purpose of examples.
     '----------
     pNam$ = ideprogname$: IF pNam$ = "" THEN pNam$ = "Untitled" + tempfolderindexstr$ + ".bas"
+    IF ideCurrentFile THEN pNam$ = MID$(ideFiles(ideCurrentFile).path, LEN(IdeCurrentFolder$) + 1)
     SELECT CASE LCASE$(docFormat$)
         CASE "html": ext$ = ".htm"
         CASE "rich": ext$ = ".rtf"
         CASE ELSE: ext$ = ""
     END SELECT
     IF ext$ <> "" THEN
-        IF _FILEEXISTS(idepath$ + idepathsep$ + pNam$ + ext$) THEN
+        IF _FILEEXISTS(IdeCurrentFolder$ + pNam$ + ext$) THEN
             IF ideyesnobox$("Export As...", "Overwrite file " + pNam$ + ext$) = "N" THEN EXIT SUB
         END IF
     END IF
@@ -258,7 +259,7 @@ SUB ExportCodeAs (docFormat$)
     SELECT CASE LCASE$(docFormat$)
         CASE "html", "rich"
             ideerror = 7
-            OPEN idepath$ + idepathsep$ + pNam$ + ext$ FOR OUTPUT AS #151
+            OPEN IdeCurrentFolder$ + pNam$ + ext$ FOR OUTPUT AS #151
             ideerror = 1
             PRINT #151, LEFT$(eTxt$, ePos& - 1);
             CLOSE #151

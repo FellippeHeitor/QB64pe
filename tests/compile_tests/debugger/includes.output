@@ -1,0 +1,81 @@
+Step into:
+  includes_inline.bi:1
+  includes_inline.bi:2
+  includes_nested.bi:1
+  includes_inline.bi:5
+  includes_inline.bi:6
+  @between
+  @call
+  includes_subs.bm:2
+  includes_subs.bm:3
+  includes_inline.bi:1
+  includes_inline.bi:2
+  includes_nested.bi:1
+  includes_inline.bi:5
+  includes_inline.bi:6
+  @unchecked
+  @procedure
+  @inprocedure
+  includes_inline.bi:1
+  includes_inline.bi:2
+  includes_nested.bi:1
+  includes_inline.bi:5
+  includes_inline.bi:6
+  @afterinclude
+  END SUB
+  @fails
+  includes_subs.bm:10
+  includes_subs.bm:10, error
+  includes_subs.bm:11
+  @end
+  quit:Program ended.
+Step over:
+  @between
+  @call
+  @unchecked
+  @procedure
+  @fails
+  includes_subs.bm:10, error
+  includes_subs.bm:11
+  @end
+  quit:Program ended.
+Step out of nested includes:
+  includes_inline.bi:1
+  includes_inline.bi:2
+  includes_nested.bi:1
+  includes_inline.bi:5
+  @between
+Step out of a procedure in an include:
+  @call
+  includes_subs.bm:2
+  includes_inline.bi:1
+Step out of an include in a procedure:
+  @inprocedure
+  includes_inline.bi:1
+  @afterinclude
+  @fails
+Breakpoint while stepping over:
+  includes_inline.bi:5, breakpoint
+  includes_inline.bi:6
+Breakpoints in each copy of a file:
+  includes_inline.bi:1, breakpoint
+  includes_inline.bi:1, breakpoint
+  includes_inline.bi:1, breakpoint
+  includes_subs.bm:10, error
+  quit:Program ended.
+Set next line in an include:
+  includes_inline.bi:5
+  includes_inline.bi:6
+Skip a line:
+  includes_inline.bi:2
+An IDE that doesn't know about includes:
+  @between
+  @call
+  @unchecked
+  @procedure
+  @inprocedure
+  @afterinclude
+  END SUB
+  @fails
+  @end
+  quit:Program ended.
